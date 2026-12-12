@@ -48,6 +48,22 @@ if _owm_path.exists():
 else:
     OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "")
 
+# ─── Open-Meteo (ücretsiz / ticari API) ─────────────────────────────
+# Ücretsiz uç nokta günlük 10.000 istekle sınırlıdır. Ticari abonelik
+# varsa OPEN_METEO_API_KEY verilir; istemci otomatik olarak customer-api
+# uç noktasına geçer. OPEN_METEO_BASE_URL ile self-host edilen sunucu da
+# gösterilebilir.
+_openmeteo_key_path = PROJECT_ROOT / "openmeteoapi.txt"
+if _openmeteo_key_path.exists():
+    OPEN_METEO_API_KEY = _openmeteo_key_path.read_text().strip()
+else:
+    OPEN_METEO_API_KEY = os.getenv("OPEN_METEO_API_KEY", "").strip()
+OPEN_METEO_BASE_URL = os.getenv("OPEN_METEO_BASE_URL", "").strip() or (
+    "https://customer-api.open-meteo.com/v1/forecast"
+    if OPEN_METEO_API_KEY
+    else "https://api.open-meteo.com/v1/forecast"
+)
+
 # ─── API Endpoints ──────────────────────────────────────────────────
 OPENSKY_BASE_URL = "https://opensky-network.org/api"
 OPENSKY_TOKEN_URL = (
@@ -104,6 +120,8 @@ GLOBAL_HUB_AIRPORTS = [
 # ─── CORS ────────────────────────────────────────────────────────────
 CORS_ORIGINS = [
     "http://localhost:5173",    # Vite dev server
-    "http://localhost:3000",    # Alternatif
     "http://127.0.0.1:5173",
+    "http://localhost:5174",    # Alternatif Vite portu
+    "http://127.0.0.1:5174",
+    "http://localhost:3000",    # Alternatif
 ]

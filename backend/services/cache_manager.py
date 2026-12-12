@@ -4,6 +4,7 @@ API isteklerini önbellekler ve rate limiting uygular.
 OpenSky günlük 4000 istek limitini takip eder.
 """
 
+import asyncio
 import time
 from datetime import datetime, timezone
 from functools import wraps
@@ -30,6 +31,7 @@ class APIRateLimiter:
         self.request_count = 0
         self.last_request_time = 0.0
         self.reset_date = datetime.now(timezone.utc).date()
+        self._async_lock: Optional[asyncio.Lock] = None
 
     def _check_daily_reset(self):
         """Gün değiştiyse sayacı sıfırla."""
@@ -49,10 +51,21 @@ class APIRateLimiter:
         return True
 
     def wait_if_needed(self):
-        """Gerekirse minimum aralık süresince bekle."""
+        """Gerekirse minimum aralık süresince bekle (senkron yedek)."""
         elapsed = time.time() - self.last_request_time
         if elapsed < self.min_interval:
             time.sleep(self.min_interval - elapsed)
+
+    async def async_wait_if_needed(self, min_interval: Optional[float] = None):
+        """FastAPI event loop'unu bloklamadan minimum aralık kadar bekle."""
+        interval = self.min_interval if min_interval is None else float(min_interval)
+        if self._async_lock is None:
+            self._async_lock = asyncio.Lock()
+        async with self._async_lock:
+            elapsed = time.time() - self.last_request_time
+            if elapsed < interval:
+                await asyncio.sleep(interval - elapsed)
+            self.last_request_time = time.time()
 
     def record_request(self):
         """Yapılan isteği kaydet."""

@@ -82,6 +82,26 @@ def test_status_endpoint(client):
     assert "cache_stats" in body
 
 
+def test_version_is_single_source_of_truth(client):
+    config_version = client.get("/api/config").json()["version"]
+    assert config_version == main.APP_VERSION
+    assert config_version.count(".") == 2
+
+
+def test_model_card_exposes_provenance_and_limits(client):
+    body = client.get("/api/model-card").json()
+    assert set(body) >= {"available", "models", "data_sources", "limitations"}
+    assert any(s["name"] == "OpenSky Network" for s in body["data_sources"])
+    assert any("yakıt" in note.lower() for note in body["limitations"])
+
+
+def test_benchmark_endpoint_falls_back_when_missing(client, monkeypatch):
+    monkeypatch.setattr(main, "get_model_card", lambda: {})
+    body = client.get("/api/benchmark").json()
+    assert body["available"] is False
+    assert "reason" in body
+
+
 # ─── Havalimanı ────────────────────────────────────────────────────
 
 def test_airport_search_endpoint(client):
@@ -192,17 +212,6 @@ def test_optimize_records_savings(client, fixed_winds, fixed_weather):
     after = client.get("/api/stats/savings").json()
     assert after["totals"]["total_optimizations"] == before + 1
     assert after["recent"]
-
-
-def test_predict_endpoint_returns_both_models(client):
-    body = client.post("/api/predict", json={
-        "distance_nm": 500, "wind_speed_kts": 60,
-        "wind_direction": 270, "heading": 90, "cost_index": 60,
-    }).json()
-    assert body["physics_prediction"]["fuel_kg"] > 0
-    assert "ai_vs_physics_error_percent" in body
-    if body["model_available"]:
-        assert body["ai_prediction"] is not None
 
 
 # ─── Uçak kimliği / trafik ─────────────────────────────────────────

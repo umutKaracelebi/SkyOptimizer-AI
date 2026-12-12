@@ -1,0 +1,545 @@
+{
+  "available": true,
+  "generated_at": "2026-12-06T15:42:52+00:00",
+  "protocol": {
+    "routes": 10,
+    "aircraft": [
+      "A320",
+      "A321",
+      "A359",
+      "B738",
+      "B77W",
+      "B789"
+    ],
+    "weights": {
+      "fuel": 0.4,
+      "time": 0.35,
+      "co2": 0.25
+    },
+    "wind": "sabit sentetik alan; 200/250/300/400 hPa",
+    "wind_is_synthetic": true,
+    "speed_fuel_exponent_base": 0.35,
+    "bootstrap_resamples": 2000
+  },
+  "routes": [
+    {
+      "origin": "LTFM",
+      "destination": "LTFJ",
+      "aircraft": "B738",
+      "distance_nm": 34.5,
+      "standard_fuel_kg": 297.7,
+      "static_physics_fuel_kg": 297.7,
+      "optimized_fuel_kg": 296.5,
+      "standard_time_min": 6.0,
+      "static_physics_time_min": 6.0,
+      "optimized_time_min": 6.0,
+      "vs_static_physics_time_min": 0.0,
+      "standard_score_usd": 166.58,
+      "static_physics_score_usd": 166.58,
+      "optimized_score_usd": 166.12,
+      "fuel_savings_pct": 0.4,
+      "time_savings_pct": 0.0,
+      "co2_savings_pct": 0.425,
+      "score_savings_pct": 0.28,
+      "vs_static_physics_score_pct": 0.28,
+      "greedy_vs_static_physics_score_pct": 0.276,
+      "standard_level_mb": 850,
+      "optimized_level_mb": 850,
+      "rl_active": true,
+      "step_changes": 0,
+      "levels_used": [
+        "FL060"
+      ],
+      "cost_indices_used": [
+        5,
+        180
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    },
+    {
+      "origin": "LTFM",
+      "destination": "EGLL",
+      "aircraft": "A321",
+      "distance_nm": 1343.1,
+      "standard_fuel_kg": 11888.3,
+      "static_physics_fuel_kg": 11888.3,
+      "optimized_fuel_kg": 11263.0,
+      "standard_time_min": 217.7,
+      "static_physics_time_min": 217.7,
+      "optimized_time_min": 211.8,
+      "vs_static_physics_time_min": 5.9,
+      "standard_score_usd": 6765.25,
+      "static_physics_score_usd": 6765.25,
+      "optimized_score_usd": 6465.75,
+      "fuel_savings_pct": 5.26,
+      "time_savings_pct": 2.71,
+      "co2_savings_pct": 5.26,
+      "score_savings_pct": 4.43,
+      "vs_static_physics_score_pct": 4.43,
+      "greedy_vs_static_physics_score_pct": 3.843,
+      "standard_level_mb": 300,
+      "optimized_level_mb": 200,
+      "rl_active": true,
+      "step_changes": 2,
+      "levels_used": [
+        "FL300",
+        "FL340",
+        "FL390"
+      ],
+      "cost_indices_used": [
+        5,
+        110,
+        180
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    },
+    {
+      "origin": "LFPG",
+      "destination": "KJFK",
+      "aircraft": "B77W",
+      "distance_nm": 3150.2,
+      "standard_fuel_kg": 72322.0,
+      "static_physics_fuel_kg": 72322.0,
+      "optimized_fuel_kg": 72215.1,
+      "standard_time_min": 458.2,
+      "static_physics_time_min": 458.2,
+      "optimized_time_min": 443.3,
+      "vs_static_physics_time_min": 14.9,
+      "standard_score_usd": 42628.2,
+      "static_physics_score_usd": 42628.2,
+      "optimized_score_usd": 42102.24,
+      "fuel_savings_pct": 0.15,
+      "time_savings_pct": 3.25,
+      "co2_savings_pct": 0.148,
+      "score_savings_pct": 1.23,
+      "vs_static_physics_score_pct": 1.23,
+      "greedy_vs_static_physics_score_pct": 1.234,
+      "standard_level_mb": 200,
+      "optimized_level_mb": 200,
+      "rl_active": true,
+      "step_changes": 0,
+      "levels_used": [
+        "FL390"
+      ],
+      "cost_indices_used": [
+        5,
+        110,
+        180
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    },
+    {
+      "origin": "EDDF",
+      "destination": "OMDB",
+      "aircraft": "A359",
+      "distance_nm": 2615.8,
+      "standard_fuel_kg": 33574.2,
+      "static_physics_fuel_kg": 33574.2,
+      "optimized_fuel_kg": 33765.1,
+      "standard_time_min": 298.8,
+      "static_physics_time_min": 298.8,
+      "optimized_time_min": 292.1,
+      "vs_static_physics_time_min": 6.7,
+      "standard_score_usd": 20824.17,
+      "static_physics_score_usd": 20824.17,
+      "optimized_score_usd": 20718.87,
+      "fuel_savings_pct": -0.57,
+      "time_savings_pct": 2.24,
+      "co2_savings_pct": -0.568,
+      "score_savings_pct": 0.51,
+      "vs_static_physics_score_pct": 0.51,
+      "greedy_vs_static_physics_score_pct": 0.506,
+      "standard_level_mb": 200,
+      "optimized_level_mb": 200,
+      "rl_active": true,
+      "step_changes": 1,
+      "levels_used": [
+        "FL340",
+        "FL390"
+      ],
+      "cost_indices_used": [
+        5,
+        60,
+        110,
+        180
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    },
+    {
+      "origin": "EHAM",
+      "destination": "KLAX",
+      "aircraft": "B789",
+      "distance_nm": 4862.5,
+      "standard_fuel_kg": 78470.3,
+      "static_physics_fuel_kg": 76820.2,
+      "optimized_fuel_kg": 70233.7,
+      "standard_time_min": 680.0,
+      "static_physics_time_min": 663.8,
+      "optimized_time_min": 642.0,
+      "vs_static_physics_time_min": 21.8,
+      "standard_score_usd": 46706.02,
+      "static_physics_score_usd": 45677.37,
+      "optimized_score_usd": 42620.09,
+      "fuel_savings_pct": 10.5,
+      "time_savings_pct": 5.59,
+      "co2_savings_pct": 10.496,
+      "score_savings_pct": 8.75,
+      "vs_static_physics_score_pct": 6.69,
+      "greedy_vs_static_physics_score_pct": 6.693,
+      "standard_level_mb": 250,
+      "optimized_level_mb": 200,
+      "rl_active": true,
+      "step_changes": 1,
+      "levels_used": [
+        "FL340",
+        "FL390"
+      ],
+      "cost_indices_used": [
+        5,
+        110
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    },
+    {
+      "origin": "LEMD",
+      "destination": "WSSS",
+      "aircraft": "A359",
+      "distance_nm": 6146.1,
+      "standard_fuel_kg": 97785.3,
+      "static_physics_fuel_kg": 97785.3,
+      "optimized_fuel_kg": 83987.0,
+      "standard_time_min": 669.4,
+      "static_physics_time_min": 669.4,
+      "optimized_time_min": 677.7,
+      "vs_static_physics_time_min": -8.3,
+      "standard_score_usd": 55300.8,
+      "static_physics_score_usd": 55300.8,
+      "optimized_score_usd": 50234.36,
+      "fuel_savings_pct": 14.11,
+      "time_savings_pct": -1.24,
+      "co2_savings_pct": 14.111,
+      "score_savings_pct": 9.16,
+      "vs_static_physics_score_pct": 9.16,
+      "greedy_vs_static_physics_score_pct": 9.161,
+      "standard_level_mb": 300,
+      "optimized_level_mb": 200,
+      "rl_active": true,
+      "step_changes": 2,
+      "levels_used": [
+        "FL300",
+        "FL340",
+        "FL390"
+      ],
+      "cost_indices_used": [
+        5,
+        110
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    },
+    {
+      "origin": "KJFK",
+      "destination": "EGLL",
+      "aircraft": "B77W",
+      "distance_nm": 2991.3,
+      "standard_fuel_kg": 54743.8,
+      "static_physics_fuel_kg": 54743.8,
+      "optimized_fuel_kg": 54840.6,
+      "standard_time_min": 340.0,
+      "static_physics_time_min": 340.0,
+      "optimized_time_min": 330.1,
+      "vs_static_physics_time_min": 9.9,
+      "standard_score_usd": 32044.83,
+      "static_physics_score_usd": 32044.83,
+      "optimized_score_usd": 31759.68,
+      "fuel_savings_pct": -0.18,
+      "time_savings_pct": 2.91,
+      "co2_savings_pct": -0.177,
+      "score_savings_pct": 0.89,
+      "vs_static_physics_score_pct": 0.89,
+      "greedy_vs_static_physics_score_pct": 0.644,
+      "standard_level_mb": 200,
+      "optimized_level_mb": 200,
+      "rl_active": true,
+      "step_changes": 2,
+      "levels_used": [
+        "FL340",
+        "FL390"
+      ],
+      "cost_indices_used": [
+        5,
+        110,
+        180
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    },
+    {
+      "origin": "VHHH",
+      "destination": "RJTT",
+      "aircraft": "A320",
+      "distance_nm": 1567.4,
+      "standard_fuel_kg": 8557.5,
+      "static_physics_fuel_kg": 8557.5,
+      "optimized_fuel_kg": 8471.8,
+      "standard_time_min": 189.3,
+      "static_physics_time_min": 189.3,
+      "optimized_time_min": 187.2,
+      "vs_static_physics_time_min": 2.1,
+      "standard_score_usd": 4915.73,
+      "static_physics_score_usd": 4915.73,
+      "optimized_score_usd": 4864.74,
+      "fuel_savings_pct": 1.0,
+      "time_savings_pct": 1.11,
+      "co2_savings_pct": 1.001,
+      "score_savings_pct": 1.04,
+      "vs_static_physics_score_pct": 1.04,
+      "greedy_vs_static_physics_score_pct": 0.684,
+      "standard_level_mb": 250,
+      "optimized_level_mb": 250,
+      "rl_active": true,
+      "step_changes": 2,
+      "levels_used": [
+        "FL340",
+        "FL390"
+      ],
+      "cost_indices_used": [
+        5,
+        110,
+        180
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    },
+    {
+      "origin": "WSSS",
+      "destination": "VHHH",
+      "aircraft": "B738",
+      "distance_nm": 1385.5,
+      "standard_fuel_kg": 8807.0,
+      "static_physics_fuel_kg": 8807.0,
+      "optimized_fuel_kg": 8405.2,
+      "standard_time_min": 181.2,
+      "static_physics_time_min": 181.2,
+      "optimized_time_min": 179.2,
+      "vs_static_physics_time_min": 2.0,
+      "standard_score_usd": 4960.34,
+      "static_physics_score_usd": 4960.34,
+      "optimized_score_usd": 4788.87,
+      "fuel_savings_pct": 4.56,
+      "time_savings_pct": 1.1,
+      "co2_savings_pct": 4.562,
+      "score_savings_pct": 3.46,
+      "vs_static_physics_score_pct": 3.46,
+      "greedy_vs_static_physics_score_pct": 3.457,
+      "standard_level_mb": 300,
+      "optimized_level_mb": 250,
+      "rl_active": true,
+      "step_changes": 1,
+      "levels_used": [
+        "FL300",
+        "FL340"
+      ],
+      "cost_indices_used": [
+        5,
+        110,
+        180
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    },
+    {
+      "origin": "KORD",
+      "destination": "KLAX",
+      "aircraft": "B738",
+      "distance_nm": 1513.0,
+      "standard_fuel_kg": 11546.2,
+      "static_physics_fuel_kg": 11546.2,
+      "optimized_fuel_kg": 11107.8,
+      "standard_time_min": 237.5,
+      "static_physics_time_min": 237.5,
+      "optimized_time_min": 236.8,
+      "vs_static_physics_time_min": 0.7,
+      "standard_score_usd": 6502.63,
+      "static_physics_score_usd": 6502.63,
+      "optimized_score_usd": 6328.51,
+      "fuel_savings_pct": 3.8,
+      "time_savings_pct": 0.29,
+      "co2_savings_pct": 3.796,
+      "score_savings_pct": 2.68,
+      "vs_static_physics_score_pct": 2.68,
+      "greedy_vs_static_physics_score_pct": 2.678,
+      "standard_level_mb": 300,
+      "optimized_level_mb": 250,
+      "rl_active": true,
+      "step_changes": 2,
+      "levels_used": [
+        "FL300",
+        "FL340",
+        "FL390"
+      ],
+      "cost_indices_used": [
+        5,
+        110,
+        180
+      ],
+      "routes_identical": false,
+      "has_measurable_savings": true
+    }
+  ],
+  "summary": {
+    "mean_fuel_savings_pct": 3.903,
+    "median_fuel_savings_pct": 2.4,
+    "ci95_fuel_savings_pct": [
+      1.281,
+      6.997
+    ],
+    "mean_time_savings_pct": 1.796,
+    "median_time_savings_pct": 1.675,
+    "mean_co2_savings_pct": 3.905,
+    "median_co2_savings_pct": 2.398,
+    "mean_vs_static_physics_score_pct": 3.037,
+    "median_vs_static_physics_score_pct": 1.955,
+    "mean_vs_static_physics_time_min": 5.57,
+    "median_vs_static_physics_time_min": 4.0,
+    "time_win_rate_vs_static_physics_pct": 90.0,
+    "win_rate_vs_static_physics_pct": 100.0,
+    "strict_win_rate_vs_static_physics_pct": 100.0,
+    "mean_greedy_vs_static_physics_score_pct": 2.918,
+    "mean_step_climbs": 1.3,
+    "identical_routes": 0,
+    "measurable_savings_routes": 10
+  },
+  "sensitivity": {
+    "speed_fuel_exponent": {
+      "-20pct": {
+        "routes": 10,
+        "fuel": {
+          "n": 10,
+          "mean": 3.991,
+          "median": 2.525,
+          "ci95": [
+            1.398,
+            7.069
+          ]
+        },
+        "time": {
+          "n": 10,
+          "mean": 1.875,
+          "median": 1.795,
+          "ci95": [
+            0.821,
+            3.033
+          ]
+        },
+        "co2": {
+          "n": 10,
+          "mean": 3.99,
+          "median": 2.524,
+          "ci95": [
+            1.396,
+            7.07
+          ]
+        }
+      },
+      "+20pct": {
+        "routes": 10,
+        "fuel": {
+          "n": 10,
+          "mean": 3.834,
+          "median": 2.275,
+          "ci95": [
+            1.239,
+            6.915
+          ]
+        },
+        "time": {
+          "n": 10,
+          "mean": 1.739,
+          "median": 1.39,
+          "ci95": [
+            0.632,
+            2.939
+          ]
+        },
+        "co2": {
+          "n": 10,
+          "mean": 3.833,
+          "median": 2.275,
+          "ci95": [
+            1.237,
+            6.915
+          ]
+        }
+      }
+    },
+    "wind_speed": {
+      "-20pct": {
+        "routes": 10,
+        "fuel": {
+          "n": 10,
+          "mean": 3.68,
+          "median": 2.485,
+          "ci95": [
+            1.196,
+            6.762
+          ]
+        },
+        "time": {
+          "n": 10,
+          "mean": 1.897,
+          "median": 1.82,
+          "ci95": [
+            0.851,
+            3.014
+          ]
+        },
+        "co2": {
+          "n": 10,
+          "mean": 3.683,
+          "median": 2.484,
+          "ci95": [
+            1.201,
+            6.763
+          ]
+        }
+      },
+      "+20pct": {
+        "routes": 10,
+        "fuel": {
+          "n": 10,
+          "mean": 4.078,
+          "median": 2.615,
+          "ci95": [
+            1.406,
+            7.198
+          ]
+        },
+        "time": {
+          "n": 10,
+          "mean": 1.932,
+          "median": 1.71,
+          "ci95": [
+            0.751,
+            3.249
+          ]
+        },
+        "co2": {
+          "n": 10,
+          "mean": 4.078,
+          "median": 2.615,
+          "ci95": [
+            1.406,
+            7.199
+          ]
+        }
+      }
+    }
+  },
+  "elapsed_sec": 42.4
+}

@@ -156,6 +156,10 @@ select option {
   background: hsl(var(--background)) !important;
 }
 
+.osm-dark-tiles {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(65%);
+}
+
 /* ─── Sprint 4/5: Micro-animasyonlar ─────────────────────────── */
 
 /* Fade in + slide up */

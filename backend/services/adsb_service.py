@@ -8,6 +8,7 @@ Not: OpenSky'nin `/metadata/aircraft` uç noktası kaldırıldığı için
 uçak tipi bilgisi `services.aircraft_service` (hexdb.io) üzerinden gelir.
 """
 
+import math
 import time
 from datetime import datetime, timezone
 from typing import Optional
@@ -86,15 +87,12 @@ async def _opensky_get(path: str, params: dict) -> tuple:
     if time.time() < _rate_limited_until:
         return 429, {"error": "OpenSky rate limit aşıldı (429) — kısa süre bekleniyor"}
 
-    if not opensky_limiter.can_request():
-        # 5 saniyelik minimum aralık ise beklenir; günlük kota ise durulur.
-        if opensky_limiter.remaining_requests <= 0:
-            return 0, {"error": "Günlük OpenSky API limiti aşıldı"}
-        opensky_limiter.wait_if_needed()
-    else:
-        opensky_limiter.wait_if_needed()
+    if opensky_limiter.remaining_requests <= 0:
+        return 0, {"error": "Günlük OpenSky API limiti aşıldı"}
 
     token = await _get_access_token()
+    # Event loop'u asla bloklamadan (time.sleep yerine asyncio.sleep) hız sınırı uygula
+    await opensky_limiter.async_wait_if_needed(1.2 if token else 2.5)
     headers = {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -118,8 +116,12 @@ async def _opensky_get(path: str, params: dict) -> tuple:
         _rate_limited_until = time.time() + 45
         retry_s = response.headers.get("X-Rate-Limit-Retry-After-Seconds")
         try:
-            retry_min = max(1, int(float(retry_s)) // 60)
-            detail = f" — yaklaşık {retry_min} dk sonra yenilenir"
+            secs = float(retry_s)
+            if 0 < secs <= 86400:
+                retry_min = max(1, int(secs) // 60)
+                detail = f" — yaklaşık {retry_min} dk sonra yenilenir"
+            else:
+                detail = ""
         except (TypeError, ValueError):
             detail = ""
         return 429, {"error": f"OpenSky uçuş listesi kotası doldu (429){detail}"}
@@ -268,8 +270,23 @@ def _flight_summary(raw: dict) -> dict:
 
 
 # OpenSky anonim erişimi geçmiş uçuşlarda yalnızca son 12 saati kapsar.
+# Kimlikli erişimde 7 güne (168 saat, Open-Meteo GFS geçmiş penceresiyle uyumlu)
+# kadar gün gün (+24s) genişleyen sorgu yapılır.
 ANONYMOUS_HISTORY_HOURS = 12
-AUTHENTICATED_HISTORY_HOURS = 48
+AUTHENTICATED_HISTORY_HOURS = 168
+
+
+def get_history_status() -> dict:
+    """Kimlik bilgisi yapılandırmasına göre arayüzün kullanacağı pencere."""
+    configured = bool(OPENSKY_CLIENT_ID and OPENSKY_CLIENT_SECRET)
+    return {
+        "credentials_configured": configured,
+        "history_hours": (
+            AUTHENTICATED_HISTORY_HOURS if configured else ANONYMOUS_HISTORY_HOURS
+        ),
+        "anonymous_history_hours": ANONYMOUS_HISTORY_HOURS,
+        "authenticated_history_hours": AUTHENTICATED_HISTORY_HOURS,
+    }
 
 
 async def _history_window(hours: int) -> tuple:
@@ -285,7 +302,50 @@ async def _history_window(hours: int) -> tuple:
     return min(hours, limit), limit, token is not None
 
 
-async def get_recent_arrivals(airport: str, hours: int = 12) -> dict:
+async def _query_flight_windows(path: str, airport: str, hours: int) -> tuple:
+    """
+    OpenSky uçuş listesini en fazla 24 saatlik parçalara bölerek çek.
+
+    OpenSky aynı sorguda en fazla 2 takvim gününe (partition) izin verir;
+    48 saati tek istekte istemek "3. güne taşıyor" hatası verir. 24 saatlik
+    parçalar bu sınırın altında kalır ve 48 saate kadar güvenle çalışır.
+    """
+    cursor = int(datetime.now(timezone.utc).timestamp())
+    remaining = max(1, int(hours)) * 3600
+    raw_flights: list = []
+    errors: list = []
+
+    while remaining > 0:
+        span = min(24 * 3600, remaining)
+        begin = cursor - span
+        status, data = await _opensky_get(
+            path, {"airport": airport, "begin": begin, "end": cursor}
+        )
+        if status == 200 and isinstance(data, list):
+            raw_flights.extend(data)
+        elif status not in (404,):
+            message = (data or {}).get("error") if isinstance(data, dict) else None
+            errors.append(message or f"OpenSky API hatası: {status}")
+            if status in (0, 403, 429):
+                break
+        cursor = begin
+        remaining -= span
+
+    # Parça sınırlarında aynı uçuş iki kez gelebilir; kimlik + kalkış zamanı
+    # ile tekilleştir.
+    seen = set()
+    flights = []
+    for flight in raw_flights:
+        key = (flight.get("icao24"), flight.get("firstSeen"))
+        if key in seen:
+            continue
+        seen.add(key)
+        flights.append(flight)
+
+    return flights, errors
+
+
+async def get_recent_arrivals(airport: str, hours: int = 48) -> dict:
     """Bir havalimanına son N saatte inen uçuşlar (OpenSky)."""
     airport = (airport or "").strip().upper()
     hours, limit, authenticated = await _history_window(hours)
@@ -294,16 +354,18 @@ async def get_recent_arrivals(airport: str, hours: int = 12) -> dict:
     if cached is not None:
         return {**cached, "from_cache": True}
 
-    now = int(datetime.now(timezone.utc).timestamp())
-    status, data = await _opensky_get(
-        "/flights/arrival",
-        {"airport": airport, "begin": now - hours * 3600, "end": now},
+    flights, errors = await _query_flight_windows(
+        "/flights/arrival", airport, hours
     )
-    if status != 200 or not isinstance(data, list):
+    if not flights:
         return {
             "airport": airport,
+            "hours": hours,
+            "history_limit_hours": limit,
+            "authenticated": authenticated,
             "flights": [],
-            "error": (data or {}).get("error") if isinstance(data, dict) else None,
+            "count": 0,
+            "error": errors[0] if errors else None,
         }
 
     result = {
@@ -311,14 +373,16 @@ async def get_recent_arrivals(airport: str, hours: int = 12) -> dict:
         "hours": hours,
         "history_limit_hours": limit,
         "authenticated": authenticated,
-        "flights": [_flight_summary(f) for f in data],
-        "count": len(data),
+        "flights": [_flight_summary(f) for f in flights],
+        "count": len(flights),
     }
+    if errors:
+        result["warning"] = errors[0]
     cache.set("opensky", cache_key, result)
     return result
 
 
-async def get_recent_departures(airport: str, hours: int = 12) -> dict:
+async def get_recent_departures(airport: str, hours: int = 48) -> dict:
     """Bir havalimanından son N saatte kalkan uçuşlar."""
     airport = (airport or "").strip().upper()
     hours, limit, authenticated = await _history_window(hours)
@@ -327,16 +391,18 @@ async def get_recent_departures(airport: str, hours: int = 12) -> dict:
     if cached is not None:
         return {**cached, "from_cache": True}
 
-    now = int(datetime.now(timezone.utc).timestamp())
-    status, data = await _opensky_get(
-        "/flights/departure",
-        {"airport": airport, "begin": now - hours * 3600, "end": now},
+    flights, errors = await _query_flight_windows(
+        "/flights/departure", airport, hours
     )
-    if status != 200 or not isinstance(data, list):
+    if not flights:
         return {
             "airport": airport,
+            "hours": hours,
+            "history_limit_hours": limit,
+            "authenticated": authenticated,
             "flights": [],
-            "error": (data or {}).get("error") if isinstance(data, dict) else None,
+            "count": 0,
+            "error": errors[0] if errors else None,
         }
 
     result = {
@@ -344,57 +410,193 @@ async def get_recent_departures(airport: str, hours: int = 12) -> dict:
         "hours": hours,
         "history_limit_hours": limit,
         "authenticated": authenticated,
-        "flights": [_flight_summary(f) for f in data],
-        "count": len(data),
+        "flights": [_flight_summary(f) for f in flights],
+        "count": len(flights),
     }
+    if errors:
+        result["warning"] = errors[0]
     cache.set("opensky", cache_key, result)
     return result
 
 
-async def find_recent_flight(
-    origin: str, destination: str, hours: int = 12,
+async def _fetch_flight_slice(
+    path: str, airport: str, begin: int, end: int,
+) -> tuple[list[dict], Optional[str], int]:
+    """
+    Tek bir (<=24s) OpenSky uçuş dilimini saat-hizalı cache ile çek.
+
+    Böylece gün gün (+24s) genişleyen aramalarda daha önce taranan günler
+    asla tekrar sorgulanmaz.
+    """
+    airport = (airport or "").strip().upper()
+    cache_key = f"slice:{path}:{airport}:{int(begin) // 3600}:{int(end) // 3600}"
+    cached = cache.get("opensky", cache_key)
+    if cached is not None:
+        return cached, None, 200
+
+    status, data = await _opensky_get(
+        path, {"airport": airport, "begin": int(begin), "end": int(end)}
+    )
+    if status == 200 and isinstance(data, list):
+        seen = set()
+        summaries: list[dict] = []
+        for raw in data:
+            key = (raw.get("icao24"), raw.get("firstSeen"))
+            if key in seen:
+                continue
+            seen.add(key)
+            summaries.append(_flight_summary(raw))
+        cache.set("opensky", cache_key, summaries)
+        return summaries, None, 200
+
+    if status == 404:
+        cache.set("opensky", cache_key, [])
+        return [], None, 404
+
+    message = (data or {}).get("error") if isinstance(data, dict) else None
+    return [], (message or f"OpenSky API hatası: {status}"), status
+
+
+async def find_flights_in_day(
+    origin: str,
+    destination: str,
+    day_index: int,
+    now_ts: Optional[int] = None,
+    slice_hours: int = 24,
 ) -> dict:
     """
-    Son N saatte `origin` → `destination` uçmuş gerçek bir uçuş bul.
-
-    OpenSky'nin `/flights/aircraft` uç noktası kimlik doğrulama istiyor;
-    `/flights/arrival` ise anonim erişime açık. Bu yüzden varış
-    havalimanına inen uçuşlar arasından kalkışı eşleştiriyoruz.
+    Yalnızca belirtilen tek bir gün diliminde (`day_index=0` → son 24s,
+    `day_index=1` → 24-48s öncesi, ...) `origin → destination` uçuşlarını ara.
     """
-    arrivals = await get_recent_arrivals(destination, hours)
-    if arrivals.get("error") and not arrivals.get("flights"):
-        return {"available": False, "reason": arrivals["error"]}
-
     origin = (origin or "").strip().upper()
+    destination = (destination or "").strip().upper()
+    anchor = int(now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp())
+    span_h = max(1, min(24, int(slice_hours)))
+    end = anchor - int(day_index) * 24 * 3600
+    begin = end - span_h * 3600
+
+    arrivals, err, status = await _fetch_flight_slice(
+        "/flights/arrival", destination, begin, end
+    )
+    if err and not arrivals:
+        return {
+            "matches": [],
+            "error": err,
+            "status": status,
+            "day": int(day_index) + 1,
+            "slice_hours": span_h,
+        }
+
     matches = [
-        f for f in arrivals.get("flights", [])
+        f for f in arrivals
         if (f.get("departure") or "").upper() == origin
     ]
-    if not matches:
-        # Kalkış havalimanı bazen null gelir; kalkış listesiyle çapraz kontrol
-        departures = await get_recent_departures(origin, hours)
-        dep_icaos = {
-            f["icao24"]: f for f in departures.get("flights", [])
-            if (f.get("destination") or "").upper() == destination
-        }
+
+    # Kalkış havalimanı OpenSky'da bazen null döner; yalnızca null kayıt varsa
+    # aynı gün diliminin kalkış listesiyle çapraz kontrol yap.
+    if not matches and any(not f.get("departure") for f in arrivals):
+        departures, _, _ = await _fetch_flight_slice(
+            "/flights/departure", origin, begin, end
+        )
+        dep_by_icao = {}
+        for d in departures:
+            ic = d.get("icao24")
+            if not ic:
+                continue
+            dest_match = (d.get("destination") or "").upper() == destination
+            if dest_match or ic not in dep_by_icao:
+                dep_by_icao[ic] = d
         matches = [
-            f for f in arrivals.get("flights", [])
-            if f.get("icao24") in dep_icaos
+            f for f in arrivals
+            if f.get("icao24") in dep_by_icao
         ]
 
-    if not matches:
+    seen = set()
+    unique_matches: list[dict] = []
+    for f in matches:
+        key = (f.get("icao24"), f.get("first_seen"))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique_matches.append(f)
+
+    unique_matches.sort(key=lambda f: f.get("last_seen") or 0, reverse=True)
+    return {
+        "matches": unique_matches,
+        "error": None,
+        "status": status,
+        "day": int(day_index) + 1,
+        "slice_hours": span_h,
+    }
+
+
+async def find_recent_flight(
+    origin: str, destination: str, hours: int = AUTHENTICATED_HISTORY_HOURS,
+) -> dict:
+    """
+    `origin → destination` uçmuş gerçek uçuşları çakışmasız +1 gün genişleyen
+    dilimlerle (1. gün → 2. gün → … → maks. 7 gün) bul.
+
+    İlk eşleşme bulunan günde hemen durur; daha önce taranan günleri tekrar
+    sorgulamaz. Anonim erişimde OpenSky 12 saat sınırı korunur.
+    """
+    origin = (origin or "").strip().upper()
+    destination = (destination or "").strip().upper()
+    max_hours, _, _ = await _history_window(hours)
+    max_days = max(1, math.ceil(max_hours / 24.0))
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+
+    searched_days = 0
+    searched_hours = 0
+    last_error: Optional[str] = None
+
+    for day_idx in range(max_days):
+        rem_h = max_hours - day_idx * 24
+        if rem_h <= 0:
+            break
+        span_h = min(24, rem_h)
+        res = await find_flights_in_day(
+            origin, destination, day_idx, now_ts=now_ts, slice_hours=span_h
+        )
+        searched_days = day_idx + 1
+        searched_hours += span_h
+
+        if res.get("error"):
+            last_error = res["error"]
+            break
+
+        day_matches = res.get("matches") or []
+        if day_matches:
+            return {
+                "available": True,
+                "flight": day_matches[0],
+                "alternatives": day_matches[1:11],
+                "hours": searched_hours,
+                "searched_days": searched_days,
+                "searched_hours": searched_hours,
+                "max_days": max_days,
+                "max_hours": max_hours,
+                "now_ts": now_ts,
+            }
+
+    if last_error:
         return {
             "available": False,
-            "reason": (
-                f"Son {hours} saatte {origin} → {destination} uçuşu bulunamadı. "
-                "Farklı bir rota veya daha geniş zaman aralığı deneyin."
-            ),
+            "reason": last_error,
+            "searched_days": searched_days,
+            "searched_hours": searched_hours,
+            "max_days": max_days,
+            "max_hours": max_hours,
         }
 
-    matches.sort(key=lambda f: f.get("last_seen") or 0, reverse=True)
     return {
-        "available": True,
-        "flight": matches[0],
-        "alternatives": matches[1:6],
-        "hours": hours,
+        "available": False,
+        "reason": (
+            f"Son {searched_days} gün ({searched_hours} saat) gün gün tarandı "
+            f"ancak {origin} → {destination} uçuşu bulunamadı."
+        ),
+        "searched_days": searched_days,
+        "searched_hours": searched_hours,
+        "max_days": max_days,
+        "max_hours": max_hours,
     }

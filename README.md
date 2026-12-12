@@ -1,85 +1,57 @@
 # ✈️ SkyOptimizer AI
 
-**Yapay Zekâ Destekli Uçuş Rota Optimizasyon Sistemi**
+**Gerçek ADS-B verisiyle kalibre edilen, ML kontrollü uçuş rota optimizasyonu**
 
 > **İnoTürk** ekibi tarafından Deneyap Takımlaşma Projesi kapsamında geliştirilmiştir.
 >
-> Sivil havacılıkta sabit hava koridorlarının yarattığı zaman ve yakıt kayıplarını minimize etmek için
-> ADS-B, canlı meteoroloji ve üst seviye rüzgâr verilerini kullanarak optimum uçuş rotaları hesaplayan
-> akıllı bir sistem.
+> Sabit hava koridorlarının yarattığı zaman ve yakıt kaybını azaltmak için
+> OpenSky ADS-B, OpenAP fizik motoru, GFS üst seviye rüzgârları ve gerçek
+> uçuşlardan öğrenilen bir süre kalibrasyon modelini birlikte kullanır.
 
 ---
 
-## 🌟 Özellikler
+## 🌟 Öne Çıkanlar
 
 | Özellik | Açıklama |
 |---------|----------|
-| 🛫 **ADS-B Canlı Takip** | OpenSky Network üzerinden gerçek zamanlı uçak pozisyonları; uçak sınıfına göre **SVG ikonlar** ve tıklanınca açılan **uçuş detay paneli** |
-| 🌦️ **Meteoroloji Entegrasyonu** | METAR/TAF kartları (VFR→LIFR renk kodu, görüş, rüzgâr, QNH) + NOAA GFS üst seviye rüzgâr |
-| 🎚️ **Cost Index** | 0–200 arası hız–yakıt takası (LRC → ECON → HSC); Mach, TAS ve yakıt akışını değiştirir |
-| 🛫 **Tırmanma / Seyir / Alçalma** | Yakıt yalnızca cruise'da değil, üç fazda da entegre edilir; kısa rotalarda irtifa otomatik düşer |
-| ⚖️ **Azalan Kütle** | Yakıt yandıkça uçak hafifler; yakıt akışı her segmentte güncel kütleyle hesaplanır |
-| 🌬️ **3B Rüzgâr + İrtifa Taraması** | FL300 / FL340 / FL390 (300/250/200 hPa) ayrı ayrı optimize edilir, en iyi seviye seçilir |
-| 🕐 **Zaman Boyutu** | Kalkış saati seçilir; GFS tahmin saati (`valid_time`) rüzgâra uygulanır |
-| ✅ **Gerçek Uçuş Doğrulaması** | Son 12 saatte aynı rotayı uçmuş bir uçağın ADS-B izi, modelle aynı fizikle karşılaştırılır |
-| 🤖 **A\* Rota Optimizasyonu** | Spatial-hash graf + A\* ile rüzgâr-optimizasyonlu rota; kısıtlı hava sahalarından kaçınma |
-| 🧠 **PyTorch Derin Öğrenme** | 4 gizli katmanlı DNN ile yakıt/süre/CO₂ tahmini (opsiyonel; torch yoksa fizik motoru çalışır) |
-| ⛽ **OpenAP Yakıt Modeli** | Uçak tipine özgü drag polar + motor verisiyle fizik tabanlı maliyet |
-| 🗺️ **İnteraktif Harita** | Leaflet dark theme + optimize/standart rota, hava sahası katmanı, 150 NM koridor filtresi |
-| 🔗 **Paylaşım / Rapor** | Sonuç linki, JSON indirme ve A4 yazdırma raporu |
-| 📊 **Dashboard** | Sunucu taraflı (SQLite) birikimli tasarruf + AI vs Fizik karşılaştırma |
-| 🌍 **5.278 Havalimanı** | OurAirports veritabanı ile küresel havalimanı desteği |
+| 🧠 **ML kontrollü rota seçimi** | Her irtifada birden çok fizik adayı üretilir; ADS-B kalibrasyonlu maliyetle aralarından seçim yapılır. ML rota kararının *içindedir*, sonradan çarpan değildir. |
+| ✈️ **ML vs Gerçek Uçuş** | Son 48 saatteki gerçek ADS-B uçuşuyla ML tahmini yan yana: süre, yakıt, CO₂, hata yüzdesi, güven aralığı ve dürüst kazanç/kayıp notu. |
+| ⚙️ **ML vs Statik Fizik** | Aynı uçak/rota/rüzgâr için salt OpenAP fiziği ile ML kalibrasyonlu sonuç; ayrı panel, ayrı tablo, karışmayan değerler. |
+| 💰 **Eski tasarruf ekranı korundu** | Standart → optimize için yakıt, süre, CO₂ ve maliyet tasarrufu; her iki panelde de aynı görsel dil. |
+| 📡 **Gerçek ADS-B kalibrasyonu** | 18 özellikli PyTorch MLP, fizik süre hatasını düzeltir: test MAPE %12,79 → **%4,41**; fizik baseline'a göre **%65,5 iyileşme**. |
+| 🌬️ **3B rüzgâr + irtifa taraması** | FL240/300/340/390 (uçak menziline göre) ayrı ayrı optimize edilir; GFS tahmin saati kullanılır. |
+| 🛫 **ADS-B canlı takip** | OpenSky canlı trafiği, uçak sınıfına göre SVG ikonlar ve tıklanınca açılan uçuş detay paneli. |
+| 🗺️ **İnteraktif harita** | Leaflet dark tema, standart/optimize rota, hava sahası katmanı, 150 NM koridor filtresi. |
+| 🧪 **Bilimsel dürüstlük** | Gerçek uçuş farklı tipteyse ayrı blok; ML fizikten kötüyse gizlenmez; ölçülmeyen yakıt "ölçüldü" diye sunulmaz. |
 
 ---
 
 ## 🏗️ Mimari
 
-```mermaid
-graph TB
-    subgraph Frontend["Frontend (React + TypeScript)"]
-        HP[Ana Sayfa<br/>D3.js Globe]
-        OP[Optimizer Sayfası<br/>Leaflet Harita]
-        AP[Hakkında Sayfası]
-        SP[StatsPanel]
-    end
+    İstemci (React + TypeScript + Vite + Tailwind + Leaflet)
+      │
+      ▼
+    FastAPI
+      ├─ /api/optimize ──► route_planner ──► aday rota havuzu
+      │                                      ├─ A* (kullanıcı / yakıt / süre)
+      │                                      ├─ OpenAP fizik profili
+      │                                      └─ ADS-B kalibrasyonu → ML seçim
+      ├─ /api/validate ──► OpenSky ADS-B izi + gerçek tip + yeniden plan
+      ├─ /api/model-card ─► kalibrasyon kanıtı, veri künyesi, sınırlar
+      └─ /api/benchmark ──► 10 rotalı tekrarlanabilir fizik benchmark'ı
 
-    subgraph Backend["Backend (FastAPI)"]
-        API[REST API Endpoints]
-        AS[Airport Service<br/>5.278 havalimanı]
-        WS[Weather Service<br/>METAR / TAF]
-        WIND[Wind Service<br/>3B rüzgâr + örnekleme]
-        ADSB[ADS-B Service<br/>OpenSky Network]
-        AIRCRAFT[Aircraft Service<br/>hexdb.io + sınıflandırma]
-        VALID[Validation Service<br/>gerçek uçuş izi]
-        STATS[Stats Store<br/>SQLite birikim]
-        ASPACE[Airspace Service<br/>kısıtlı sahalar]
-    end
+    Optimizasyon katmanı
+      ├─ graph_builder  : great-circle koridoru, spatial-hash NetworkX grafı
+      ├─ astar          : aday üretimi, A*, ML kontrollü seçim, güvenlik ağı
+      ├─ performance    : OpenAP, cost index, tırmanma/seyir/alçalma, azalan kütle
+      └─ flight_calibration : CalibrationNet, OOD guard, rota bazlı faktör
 
-    subgraph Optimization["Optimizasyon Motoru"]
-        PERF[Performance<br/>CI + fazlar + kütle]
-        GB[Graph Builder<br/>spatial hash]
-        CM[Cost Model]
-        ASTAR[A* Pathfinding<br/>irtifa taraması]
-    end
+    ML katmanı
+      ├─ collect_real_flights : OpenSky + hexdb.io + GFS veri toplama
+      ├─ train_calibration    : rota grubu ayrımı, Gaussian NLL
+      └─ legacy_surrogate     : eski sentetik model (runtime dışı, arşiv)
 
-    subgraph ML["Yapay Zekâ"]
-        DC[Data Collector<br/>50K eğitim verisi]
-        TM[Train Model<br/>PyTorch DNN]
-        MP[ML Predictor<br/>Inference]
-    end
-
-    OP --> API
-    API --> AS & WS & WIND & ADSB & AIRCRAFT & VALID & STATS & ASPACE
-    API --> ASTAR
-    ASTAR --> GB & CM & PERF
-    API --> MP
-    DC --> TM --> MP
-
-    style Frontend fill:#0e1a2b,color:#00d4ff,stroke:#00d4ff
-    style Backend fill:#1a0e2b,color:#a855f7,stroke:#a855f7
-    style Optimization fill:#0e2b1a,color:#10b981,stroke:#10b981
-    style ML fill:#2b1a0e,color:#f59e0b,stroke:#f59e0b
-```
+Ayrıntılı bilimsel ve teknik notlar: **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ---
 
@@ -89,340 +61,331 @@ graph TB
 
 - **Python** 3.10+
 - **Node.js** 18+
-- **NVIDIA GPU** (opsiyonel — CUDA 11.8+ model eğitimi için)
+- **NVIDIA GPU** (opsiyonel; yalnızca model eğitimi için)
 
 ### 1. Repo'yu klonlayın
 
-```bash
-git clone https://github.com/<user>/deneyap-takimlasma-proje.git
-cd deneyap-takimlasma-proje
-```
+    git clone https://github.com/<user>/deneyap-takimlasma-proje.git
+    cd deneyap-takimlasma-proje
 
-### 2. Backend kurulumu
+### 2. Backend
 
-```bash
-cd backend
+    cd backend
+    python -m venv venv
+    .\venv\Scripts\activate    # Windows
+    # source venv/bin/activate  # macOS/Linux
+    pip install -r requirements.txt
+    pip install -r requirements-ml.txt
 
-# Sanal ortam oluştur
-python -m venv venv
-.\venv\Scripts\activate    # Windows
-# source venv/bin/activate  # macOS/Linux
+CUDA'lı eğitim için:
 
-# Bağımlılıkları kur
-pip install -r requirements.txt
+    pip install torch --index-url https://download.pytorch.org/whl/cu128
 
-# GPU ile model eğitimi (opsiyonel)
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-```
+Fizik motoru torch olmadan da çalışır; torch yoksa ML kalibrasyonu devre dışı
+kalır ve sistem salt fizikle devam eder.
 
-### 3. API Anahtarları
+### 3. API anahtarları
 
-Proje kökünde aşağıdaki dosyaları oluşturun:
+Proje kökünde:
 
 **`credentials.json`**
-```json
-{
-  "clientId": "YOUR_OPENSKY_CLIENT_ID",
-  "clientSecret": "YOUR_OPENSKY_CLIENT_SECRET"
-}
-```
+
+    {
+      "clientId": "YOUR_OPENSKY_CLIENT_ID",
+      "clientSecret": "YOUR_OPENSKY_CLIENT_SECRET"
+    }
 
 **`openweatherapi.txt`**
-```
-YOUR_OPENWEATHERMAP_API_KEY
-```
 
-### 4. ML Model eğitimi (opsiyonel)
+    YOUR_OPENWEATHERMAP_API_KEY
 
-```bash
-cd backend
+Open-Meteo anahtarsızdır. Ticari kota için `openmeteoapi.txt` veya
+`OPEN_METEO_API_KEY` kullanılabilir; istemci otomatik olarak ticari uç
+noktaya geçer. Kendi sunucunuz için `OPEN_METEO_BASE_URL` ayarlayın.
 
-# Eğitim verisi üret (200.000 satır)
-.\venv\Scripts\python ml\data_collector.py
+### 4. Kalibrasyon modeli (opsiyonel)
 
-# Model eğit (GPU varsa ~1-2 dk)
-.\venv\Scripts\python ml\train_model.py
-```
+    cd backend
 
-### 5. Frontend kurulumu
+    # Gerçek ADS-B uçuşlarını topla (son 2 gün, en fazla 5.000 uçuş)
+    .\venv\Scripts\python ml\collect_real_flights.py --days 2 --max-flights 5000
 
-```bash
-cd frontend
-npm install
-```
+    # 18 özellikli süre kalibrasyonunu eğit
+    .\venv\Scripts\python ml\train_calibration.py --epochs 400
+
+    # Tekrarlanabilir 10 rotalı benchmark + ±%20 duyarlılık
+    .\venv\Scripts\python ml\benchmark_optimizer.py
+
+Eğitim çıktıları `ml/calibration_model.pt` ve
+`ml/calibration_metrics.json`; `/api/model-card` bu kanıtı döndürür.
+
+> Eski sentetik surrogate **eğitilmez ve kullanılmaz**. Yalnızca
+> `backend/ml/legacy_surrogate/` altında tarihsel model dosyaları saklanır.
+
+### 5. Frontend
+
+    cd frontend
+    npm install
 
 ### 6. Çalıştırma
 
-```bash
-# Terminal 1 — Backend (port 8000)
-cd backend
-.\venv\Scripts\python -m uvicorn main:app --reload --port 8000
+    # Terminal 1 — backend
+    cd backend
+    .\venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000
 
-# Terminal 2 — Frontend (port 5173)
-cd frontend
-npm run dev
-```
+    # Terminal 2 — frontend
+    cd frontend
+    npm run dev
 
-Tarayıcıda `http://localhost:5173` adresine gidin.
+Tarayıcıda `http://127.0.0.1:5173` adresine gidin. Başka bir proje 5173'ü
+kullanıyorsa Vite'ın gösterdiği portu kullanın.
 
 ---
 
-## 📡 API Endpoints
+## 📡 API Uç Noktaları
 
 | Method | Endpoint | Açıklama |
 |--------|----------|----------|
-| `GET` | `/health` | Sistem sağlık kontrolü (sürüm, havalimanı/hava sahası sayısı) |
-| `GET` | `/api/status` | API limit ve cache istatistikleri |
+| `GET` | `/health` | Sağlık, sürüm, havalimanı/hava sahası sayısı |
+| `GET` | `/api/status` | API limitleri ve cache istatistikleri |
 | `GET` | `/api/config` | Cost index aralığı, uçak tipleri, varsayılanlar |
+| `GET` | `/api/model-card` | Kalibrasyon metrikleri, veri kaynakları, sınırlar |
+| `GET` | `/api/benchmark` | Sabit rota benchmark'ı ve duyarlılık analizi |
 | `GET` | `/api/airports/search?q=istanbul` | Havalimanı arama |
 | `GET` | `/api/airports/{icao}` | Havalimanı detayı |
-| `GET` | `/api/airports/turkey/all` | Tüm Türkiye havalimanları |
-| `GET` | `/api/weather/{icao}` | METAR + TAF (görüş, uçuş kategorisi, bulut katmanları) |
-| `GET` | `/api/winds?lat=39&lon=35&level_mb=250` | Üst seviye rüzgâr (300/250/200 hPa, Open-Meteo/GFS) |
-| `GET` | `/api/airspaces` | Kısıtlı/yasak hava sahaları (GeoJSON + meta) |
-| `GET` | `/api/flights/live` | Canlı ADS-B; `lamin/lamax/lomin/lomax` bbox, `enrich` ile uçak kimliği |
-| `GET` | `/api/flights/track/{icao24}` | Bir uçağın son ADS-B izi |
-| `GET` | `/api/flights/recent?airport=EGLL&hours=12` | Son iniş/kalkışlar (anonim penceresi 12 saat) |
-| `GET` | `/api/flights/find?origin=LTFM&destination=EGLL` | Rotayı son uçan gerçek uçuşu bul |
-| `GET` | `/api/aircraft/{icao24}?callsign=THY1` | hexdb.io kimliği: tip, tescil, işletmeci, rota |
-| `GET` | `/api/traffic` | Türkiye hava sahası trafik özeti |
-| `POST` | `/api/optimize` | A* ile optimum rota: `cost_index`, `departure_time`, `avoid_airspace`, `record` |
-| `POST` | `/api/validate` | Gerçek uçuş izini aynı fizikle değerlendirip optimize rota ile karşılaştır |
-| `POST` | `/api/compare` | Standart vs optimize rota karşılaştır |
-| `POST` | `/api/predict` | AI modeli ile yakıt/süre/CO₂ tahmini |
-| `GET` | `/api/stats/savings?limit=12` | SQLite'taki birikimli tasarruf toplamları + son kayıtlar |
-| `POST` | `/api/stats/savings` | Bir optimizasyon sonucunu birikime kaydet |
+| `GET` | `/api/airports/turkey/all` | Türkiye havalimanları |
+| `GET` | `/api/weather/{icao}` | METAR + TAF |
+| `GET` | `/api/winds?lat=39&lon=35&level_mb=250` | Üst seviye rüzgâr |
+| `GET` | `/api/airspaces` | Kısıtlı/yasak hava sahaları |
+| `GET` | `/api/flights/live` | Canlı ADS-B (bbox, enrich) |
+| `GET` | `/api/flights/track/{icao24}` | Son ADS-B izi |
+| `GET` | `/api/flights/recent?airport=EGLL&hours=48` | Son iniş/kalkışlar (kimlikli 48, anonim 12 saat) |
+| `GET` | `/api/flights/find?origin=LTFM&destination=EGLL` | Rotayı son uçan gerçek uçuş |
+| `GET` | `/api/aircraft/{icao24}?callsign=THY1` | hexdb.io kimliği |
+| `GET` | `/api/traffic` | Türkiye trafik özeti |
+| `POST` | `/api/optimize` | ML kontrollü optimum rota |
+| `POST` | `/api/validate` | Gerçek uçuşu aynı fizikle değerlendir |
+| `POST` | `/api/compare` | Standart vs optimize rota |
+| `GET` | `/api/stats/savings?limit=12` | SQLite birikimli tasarruf |
+| `POST` | `/api/stats/savings` | Sonucu birikime kaydet |
 
 ---
 
-## 🧠 Optimizasyon Algoritması
+## 🧠 ML Kontrollü Rota Seçimi
 
-### A* Pathfinding
+Eski yaklaşım: önce fizik rotası seçilir, sonra süre bir ML çarpanıyla düzeltilir.
+Yeni yaklaşım: **ML, aday rotalar arasındaki seçimin içindedir.**
 
-1. İki havalimanı arasında **great-circle** hattı çizilir; antimeridyen (±180°) geçen
-   rotalar için boylamlar normalize edilir ve graf üç kopya olarak kurulur.
-2. Hat üzerinde **dinamik aralıklı** (~150 NM, 6–48 nokta) waypoint'ler ve ±80 NM
-   koridor sapma noktaları eklenir. Örnek sayısı rota uzunluğuna göre ölçeklenir.
-3. **NetworkX** grafı spatial-hash ile kurulur (O(n²) komşuluk taraması yok);
-   topoloji LRU cache'lenir, kenar maliyetleri her istekte yeniden hesaplanır.
-   Ör. LTFM→EGLL ≈ 560 düğüm / ~100 bin kenar, ~0.9 sn.
-4. Her kenar için **OpenAP** tabanlı `AircraftPerformance` maliyeti hesaplanır:
-   cost index'e göre Mach/TAS, irtifaya göre drag polar, o anki kütleye göre yakıt akışı.
-5. **İki rota AYNI graf, AYNI rüzgâr ve AYNI fizik motoruyla** aranır; tek fark hedeftir:
-   - **Standart rota** → en kısa mesafe (`distance_nm`)
-   - **Optimize rota** → en düşük **kompozit maliyet**: `Yakıt %40 + Süre %35 + CO₂ %25`
-6. Her irtifa katmanı (FL300 / FL340 / FL390) için iki rota ayrı ayrı aranır; kompozit
-   maliyeti en düşük katman seçilir. Seçim tablosu (`levels`) arayüzde gösterilir.
-7. Kompozit maliyet, standart rotanın toplamlarına göre normalize edilir; böylece
-   standart rotanın maliyeti tam `1.0` olur ve ağırlık kaydırıcıları gerçekten etki eder.
-8. Tasarruf = standart − optimize. Optimize rota **daha uzun ama daha az yakıtlı** olabilir;
-   bu durum `distance_delta_nm` ile açıkça raporlanır. Rüzgâr yoksa iki rota çakışır ve
-   `has_measurable_savings: false` döner — yapay tasarruf üretilmez. Optimizasyon
-   standart rotadan kötü çıkarsa güvenlik ağı devreye girer (`optimization_reverted`).
+### 1. Aday havuzu
 
-### Uçuş Fazları, Kütle ve Yakıt
+Her irtifa katmanında (FL240/300/340/390) aynı graf ve aynı rüzgârla üç arama
+yapılır:
 
-- Tırmanma ve alçalma, 2.000 ft'lik adımlarla integre edilir; toplam mesafe
-  havalimanı→havalimanıdır (tırmanma/alçalma mesafesi üstüne eklenmez).
-- Yakıt yandıkça kütle azalır; her segment güncel kütleyle hesaplanır (uzun rotada
-  %5–10'luk sabit kütle hatası bu şekilde önlenir).
-- Yakıt kapasitesi kontrol edilir; menzili yetmeyen uçak tipi `feasible: false` ve
-  uyarı ile döner (ör. B738 ile çok uzun trans-Pasifik rota).
-- Kısa rotalarda uçak cruise irtifası rota uzunluğuna göre düşürülür.
-- Rüzgâr örneklemesi rota boyunca ~150 NM aralıkla, koridorun sol/orta/sağ
-  noktalarında yapılır ve seçilen GFS tahmin saatine (`valid_time`) göre alınır.
+| Aday | Ağırlık | Rol |
+|---|---|---|
+| `user` | kullanıcı: yakıt %40, süre %35, CO₂ %25 | kullanıcı tercihi |
+| `fuel_first` | yakıt %78, süre %17, CO₂ %5 | yakıt odaklı uç |
+| `time_first` | süre %78, yakıt %17, CO₂ %5 | süre odaklı uç |
+| `shortest` | yalnızca mesafe | standart baseline |
 
-### PyTorch DNN Modeli
+Aynı düğüm dizisi tekilleştirilir. Rüzgârsız/kısa rotalarda adaylar çakışabilir;
+bu yüzden `candidate_count` 4–12 arasında değişir ve bu sayı gizlenmez.
 
-- **Mimari**: 7 → 512 → 256 → 128 → 64 → 3 nöron (LeakyReLU + BatchNorm)
-- **Eğitim verisi**: 200.000 örnek (CostModel ile üretilmiş sentetik segment)
-- **Not**: Model, fizik motorunun çıktısını taklit eden bir *surrogate* modeldir;
-  fizik motorundan daha iyi olduğu iddia edilmez. `/api/predict` iki sonucu yan yana
-  ve aradaki sapmayı (`ai_vs_physics_error_percent`) döndürür.
-- **Özellikler**: mesafe, rüzgâr hızı/yönü, heading, irtifa, headwind, crosswind
-- **Çıktılar**: yakıt (kg), süre (dk), CO₂ (kg)
-- **Cihaz**: NVIDIA RTX 4070 (CUDA)
+### 2. Fizik + kalibrasyon
+
+Her aday için OpenAP profili üretilir. `calibrate_profile` o adaya özel
+süre faktörü ve log-σ üretir. Kalibre süre, yakıt ve CO₂ kullanıcı ağırlıklarıyla
+USD maliyetine çevrilir. ML varsa **kalibre maliyet**, yoksa **fizik maliyeti**
+kullanılır.
+
+    score = w_yakıt * yakıt_USD + w_süre * süre_USD + w_CO2 * CO2_USD
+    seçilen = argmin score
+
+### 3. Güvenlik ağı
+
+- Standart rota her zaman en kısa **salt fizik** rotadır.
+- Optimize rota, aynı bazda standart rotadan daha pahalıysa geri alınır
+  (`optimization_reverted: true`).
+- ML varsa güvenlik ağı kalibre-kalibre karşılaştırma yapar; fizik ile kalibre
+  değer karıştırılmaz.
+- `route_selection`; aday sayısını, seçilen adayı, seçilen katmanı,
+  ML faktörünü, fizik-only seçimini ve rota değişip değişmediğini döndürür.
+
+### 4. Neden bu daha doğru?
+
+- Rota geometrisi hâlâ OpenAP fiziğiyle üretilir; ML uçak performansı uydurmaz.
+- Seçim, gerçek ADS-B sürelerinden öğrenilen sistematik gecikmeyi hesaba katar.
+- Kullanıcı ağırlıkları korunur; ML yalnızca adayların gerçek süre beklentisini
+  düzeltir.
+- Fizik-only seçim de raporlanır; "ML rotayı değiştirdi mi?" sorusu yanıtsız kalmaz.
+- Negatif sonuç gizlenmez: bazı uçuşlarda fizik daha yakın çıkabilir.
 
 ---
 
-## ✅ Gerçek Uçuşla Doğrulama
+## 📊 Kalibrasyon Modeli ve Kanıt
 
-`POST /api/validate`, son 12 saatte aynı rotayı uçmuş bir uçuşu bulur (OpenSky
-iniş listesi + ADS-B izi), uçağın tipini hexdb.io'dan alır ve **gerçek izi aynı fizik
-motoruyla** değerlendirir. Ardından aynı rota, aynı kalkış saati rüzgârı ve aynı
-ağırlıklarla yeniden optimize edilir.
+- **Hedef**: `log(gerçek_süre / fizik_süresi)`
+- **Özellikler (18)**: log mesafe, uçak sınıfı, OEW/MTOW, nominal Mach, cruise
+  irtifası, rüzgâr, headwind/crosswind, rota orta noktası, bearing, kalkış saati/ayı.
+- **Ayrım**: rota grubu bazlı %80/%20; aynı rota eğitim ve testte bulunmaz.
+- **Mimari**: 18 → 128 → 128 → 64 → 2; Gaussian NLL (μ, log σ).
+- **Veri**: 4.598 uçuş / 2.112 rota (OpenSky + hexdb.io + GFS).
+- **Uygulanabilirlik**: 85–5.466 nm, 10.000–39.000 ft; dışında
+  `out_of_distribution` ve fizik sonucu.
 
-Dönen sonuç üç sütun içerir: **gerçek** (ADS-B izinden), **optimize** ve **standart**.
-Model gerçek uçuştan daha kötü çıkarsa bu gizlenmez; `optimized_is_better: false`
-ve gerekçe (`caveats`) gösterilir. Tipik nedenler: ATC yönlendirmesi, gerçek cruise
-seviyesinin modelden farklı olması, iniş/kalkış manevraları ve rüzgâr tahmini hatası.
+| Yöntem | Test MAPE |
+|---|---:|
+| OpenAP fizik | %12.79 |
+| Tek global faktör | %9.14 |
+| **ADS-B ML kalibrasyonu** | **%4.41** |
+| Fizik baseline'a göre iyileşme | **%65.5** |
+| %80 aralık kapsaması | %77.9 |
+| %90 aralık kapsaması | %87.7 |
+
+> Yakıt ve CO₂ ADS-B tarafından ölçülmez. Kalibre süre faktörü yakıt/CO₂'ye
+> oransal uygulanır; bu bir **model varsayımıdır**, ölçüm değildir.
+
+Çıktılar: `backend/ml/calibration_metrics.json`,
+`calibration_model.pt`, `calibration_test_predictions.csv`.
+`GET /api/model-card` bu kanıtı ve sınırları döndürür.
+
+---
+
+## ✅ İki Ayrı Karşılaştırma Paneli
+
+`POST /api/validate` son 48 saatte aynı rotayı uçmuş bir uçuşu bulur
+(OpenSky iniş listesi + ADS-B izi), uçağın tipini hexdb.io'dan alır ve gerçek izi
+aynı fizik motoruyla değerlendirir. Rota, gerçek uçağın tipiyle ve aynı kalkış
+saati rüzgârıyla yeniden planlanır.
+
+### Üst panel — ML vs GERÇEK UÇUŞ
+
+- ML tahmini: süre, yakıt, CO₂
+- Gerçek ADS-B: süre, yakıt, CO₂, çağrı işareti, tip, operatör, tescil
+- ML süre/yakıt/CO₂ hatası ve %80 güven aralığı
+- "ML TASARRUFU · STANDART → OPTİMİZE" eski tasarruf bloğu (yakıt/süre/CO₂/maliyet)
+- Fizik değerleri bu tabloya **girmez**; kıyas yalnızca ML ↔ ADS-B arasındadır.
+- Uçak tipi uyuşmazlığında açık uyarı: "Gerçek uçuş A20N; seçilen A321 değil.
+  Bu blok gerçek tipin performansıyla yeniden planlandı."
+
+### Alt panel — ML vs STATİK FİZİK
+
+- Aynı uçak, aynı rota, aynı rüzgâr
+- Fizik vs ML mutlak değerleri (yakıt, süre, CO₂, maliyet) ve fark
+- Aynı görsel dilde ML tasarrufu
+- Fizik vs ML tasarruf karşılaştırması
+- `route_selection` özeti: aday sayısı, seçilen aday/katman, seçim bazı
+  (`ml_calibrated` / `physics_cost` / `standard_fallback`), ML rotayı
+  değiştirdi mi ve güvenlik ağı devreye girdi mi?
+- Test MAPE, iyileşme ve faktör kartları
+
+**Kural**: Gerçek uçuş değerleri fizik/ML tablosuna karıştırılmaz. İki panel
+bilinçli olarak ayrıdır. ML bir uçuşta fizikten kötü çıkarsa bu gizlenmez;
+`optimized_is_better: false` ve gerekçe gösterilir.
 
 > İz tabanlı yakıt tahmini, rüzgâr bilinmediği için TAS'ı cost index nominal
-> hızından alır ve yaklaşık **±%5** belirsizlik taşır. Eksik ADS-B kapsaması,
-> kopuk zaman damgası veya fiziksel olarak tutarsız yakıt akışı tespit edilirse
-> tasarruf rakamı gösterilmez (`reliable: false` + gerekçe).
+> hızından alır ve yaklaşık **±%5** belirsizlik taşır. 3 saatten uzun okyanus
+> boşlukları makul yer hızıyla doldurulur; imkânsız sıçramalar izi reddeder.
+> Eksik ADS-B kapsaması, kopuk zaman damgası veya fiziksel tutarsızlıkta
+> `reliable: false` döner ve arayüz ML hatası/tasarrufu **göstermez**;
+> yalnızca ham iz süresi, mesafesi ve gerekçe görünür.
 
 ---
 
 ## 🧪 Testler
 
-```bash
-# Backend — 67 test (ağ erişimi gerekmez)
-cd backend
-venv/Scripts/python.exe -m pytest tests/ -q
+    # Backend — 75 test
+    cd backend
+    .\venv\Scripts\python.exe -m pytest -q
 
-# Frontend — Playwright smoke (API yanıtları mock'lanır, ağ gerekmez)
-cd frontend
-npx playwright install chromium
-npm run test:e2e
-```
+    # Frontend
+    cd frontend
+    npm run build
+    npx playwright install chromium
+    npm run test:e2e
 
-Backend testleri fizik (fazlar, cost index, kütle azalması, yakıt kapasitesi),
-graf/A* (antimeridyen, hava sahası kaçınma, ölçülebilir tasarruf), rüzgâr örnekleme
-ve API sözleşmelerini kapsar. Playwright testleri (6 senaryo) optimizasyon sonuçlarının,
-uçak ikonlarının/detay panelinin, gerçek uçuş doğrulama kartının ve paylaşım/JSON
-akışının uçtan uca çalıştığını doğrular. CI: `.github/workflows/ci.yml` (pytest + build + Playwright).
+Playwright testleri API'yi fixture'larla mock'lar; ağ/kota gerekmez. Test sunucusu
+**5180** portunda çalışır, böylece 5173'teki başka projelerle çakışmaz.
+Kapsam: sonuç panelleri, iki ML paneli, uçak ikonları/detay paneli, paylaşım/JSON
+ve güvenilmez iz senaryosu.
 
 ---
 
 ## 📂 Proje Yapısı
 
-```
-deneyap-takimlasma-proje/
-├── credentials.json              # OpenSky API credentials
-├── openweatherapi.txt            # OpenWeatherMap API key
-├── README.md
-│
-├── backend/
-│   ├── main.py                   # FastAPI sunucu (v0.3.0)
-│   ├── config.py                 # API key yönetimi
-│   ├── requirements.txt
-│   ├── requirements-dev.txt      # pytest
-│   ├── data/
-│   │   ├── restricted_airspaces.geojson  # Demo SUA alanları
-│   │   └── savings.db            # SQLite birikim (çalışma zamanı)
-│   ├── services/
-│   │   ├── airport_service.py    # 5.278 havalimanı DB
-│   │   ├── route_planner.py      # Ortak optimizasyon hattı
-│   │   ├── validation_service.py # Gerçek uçuş doğrulama
-│   │   ├── airspace_service.py   # Kısıtlı hava sahası kesişimi
-│   │   ├── stats_store.py        # SQLite tasarruf kayıtları
-│   │   ├── aircraft_service.py   # hexdb.io kimlik + sınıflandırma
-│   │   ├── adsb_service.py       # OpenSky canlı trafik/iz
-│   │   ├── weather_service.py    # METAR/TAF
-│   │   ├── wind_service.py       # 3B rüzgâr + örnekleme
-│   │   └── cache_manager.py      # Cache + rate limiter
-│   ├── optimization/
-│   │   ├── performance.py        # CI, fazlar, kütle, irtifa seçimi
-│   │   ├── graph_builder.py      # Spatial-hash NetworkX graf
-│   │   ├── cost_model.py         # Performance adaptörü
-│   │   ├── astar.py              # A* + irtifa taraması
-│   │   └── ml_predictor.py       # PyTorch inference (lazy)
-│   ├── ml/
-│   │   ├── data_collector.py     # Eğitim verisi üretici
-│   │   ├── train_model.py        # PyTorch DNN eğitimi
-│   │   ├── flight_data.csv       # Eğitim verisi
-│   │   ├── model.pt              # Eğitilmiş model
-│   │   └── scaler.pkl            # Normalizasyon parametreleri
-│   ├── tests/
-│   │   ├── test_api.py           # API sözleşmeleri
-│   │   ├── test_physics.py       # Faz/CI/kütle/fizik
-│   │   └── test_routes.py        # Graf, A*, hava sahası
-│   └── utils/
-│       └── geo.py                # Haversine, bearing, antimeridyen
-│
-├── .github/workflows/ci.yml      # pytest + build + Playwright
-│
-└── frontend/
-    ├── src/
-    │   ├── App.tsx               # React Router
-    │   ├── index.css             # Tailwind + cyber-aviation tema
-    │   ├── pages/
-    │   │   ├── HomePage.tsx      # D3.js globe hero
-    │   │   ├── OptimizerPage.tsx # Harita + optimizasyon + rapor
-    │   │   └── AboutPage.tsx
-    │   ├── lib/
-    │   │   └── aircraftIcons.ts  # Sınıfa göre SVG uçak ikonları
+    deneyap-takimlasma-proje/
+    ├── ARCHITECTURE.md             # Bilimsel mimari + sonraki AI notları
+    ├── README.md
+    ├── backend/
+    │   ├── main.py                 # FastAPI (v0.5.1)
+    │   ├── config.py
     │   ├── services/
-    │   │   └── api.ts            # TypeScript API client
-    │   └── components/ui/
-    │       ├── WeatherCard.tsx
-    │       ├── AircraftDetailPanel.tsx
-    │       ├── ValidationCard.tsx
-    │       ├── StatsPanel.tsx
-    │       └── ...
-    ├── e2e/                      # Playwright smoke + fixture'lar
-    ├── playwright.config.ts
-    └── package.json
-```
+    │   │   ├── route_planner.py    # Ortak optimizasyon hattı
+    │   │   ├── validation_service.py
+    │   │   ├── adsb_service.py
+    │   │   ├── wind_service.py
+    │   │   ├── model_card_service.py
+    │   │   └── stats_store.py
+    │   ├── optimization/
+    │   │   ├── astar.py            # Aday havuzu + ML kontrollü seçim
+    │   │   ├── flight_calibration.py
+    │   │   ├── performance.py
+    │   │   ├── graph_builder.py
+    │   │   └── cost_model.py
+    │   ├── ml/
+    │   │   ├── collect_real_flights.py
+    │   │   ├── train_calibration.py
+    │   │   ├── benchmark_optimizer.py
+    │   │   ├── calibration_model.pt
+    │   │   ├── real_flights.csv
+    │   │   ├── LEGACY.md           # Hangi model ne, sınırlar
+    │   │   └── legacy_surrogate/   # Runtime dışı eski model
+    │   └── tests/                  # 75 test
+    └── frontend/
+        ├── src/components/ui/ComparisonPanel.tsx
+        ├── src/pages/AboutPage.tsx
+        ├── e2e/optimizer.spec.ts
+        └── playwright.config.ts
 
 ---
 
-## ⚠️ Bilinen Sınırlar
+## ⚠️ Sınırlar
 
-- **OpenSky kimlik bilgileri**: repodaki `credentials.json` geçersizse token isteği 403
-döner ve sistem **anonim** moda düşer. Anonim erişimde geçmiş uçuş penceresi
-**12 saat**tir. Anonim uçuş listesi kotası tükenirse OpenSky 429 döner; arayüz
-yenilenme süresini bildirir. Başarılı doğrulamalar 10 dk cache'lenir, böylece
-tekrarlanan tıklamalar kotayı tüketmez. Gerçek kullanım için geçerli OpenSky
-anahtarı önerilir.
-- **Kısıtlı hava sahaları**: `restricted_airspaces.geojson` yalnızca 4 örnek FAA
-SUA alanı içerir (demo). Gerçek operasyonel kullanım için resmi AIRAC/SUA verisi
-`RESTRICTED_AIRSPACE_FILE` ile beslenmelidir.
-- **Uçak kimliği**: tip/tescil/işletmeci hexdb.io'ya, sınıflandırma ADS-B emitter
-kategorisine ve hız/irtifa sezgisine dayanır. Alçak irtifada jet ile turboprop
-ayrımı güvenilir değildir; bilinmeyen tipler `unknown`/`narrow` varsayılır.
-- **İz tabanlı yakıt**: TAS, cost index nominal hızından alınır; gerçek rüzgâr
-bilinmediği için ~±%5 belirsizlik vardır. Uzun ADS-B boşlukları süreye dahil
-edilir, mesafe/süre tutarsızlığında karşılaştırma reddedilir.
-- **OpenAP kapsamı**: A339, A35K, B78X, B779 gibi tipler OpenAP 2.4'te yoktur;
-en yakın gövde ailesi (A333, A359, B789, B77W) vekil olarak kullanılır ve hem
-API'de hem arayüzde açıkça belirtilir. Vekil tip mutlak yakıtta ±%15 sapabilir;
-bu yüzden vekil uçuşlarda %8'in altındaki farklar "eşdeğer" sayılır. Bilinmeyen
-tip sessizce B738'e düşmez — `known_type: false` döner ve doğrulama
-karşılaştırmayı reddeder.
-- **ATC / hava yolu yapısı**: model serbest koridor varsayar; gerçek seyir yolları,
-SID/STAR ve slot kısıtları kapsam dışıdır. Doğrulama sonucu bu yüzden gerçek
-uçuştan kötü çıkabilir ve bu durum arayüzde dürüstçe belirtilir.
-- **GFS tahmini**: kalkış zamanı verilmezse şimdiki saat kullanılır; çok uzak
-gelecek tarihler için tahmin doğruluğu düşer.
+- ADS-B yakıt/CO₂ ölçmez; bu değerler fizik + kalibre süre faktörüyle modellenir.
+- Kalibrasyon verisi iki günlük OpenSky penceresinden gelir; mevsim/uçuş profili
+  kapsaması sınırlıdır.
+- Gerçek ATC yönlendirmesi, holding, farklı cruise seviyesi ve iniş manevraları
+  modelin dışındadır.
+- Bilinmeyen uçak tipleri en yakın gövde ailesiyle temsil edilir; bu durum
+  `performance_proxy` ile işaretlenir.
+- OpenSky anonim erişimi 12 saat, kimlikli erişimi 48 saat ile sınırlıdır.
+- Model eğitim aralığı dışında ML uygulanmaz; sistem fizikle devam eder.
+- Negatif ML sonuçları raporlanır; her uçuşta ML'in kazanacağı iddia
+  edilmez. Tek bir uçuşta %10'a varan sapma görülebilir; panel ML hatasını
+  ve güven aralığını olduğu gibi gösterir.
 
 ---
 
-## 🔧 Teknolojiler
+## 🛠️ Teknolojiler
 
 | Katman | Teknoloji |
 |--------|-----------|
-| Backend | Python, FastAPI, uvicorn |
-| Frontend | React 18, TypeScript, Vite, Tailwind CSS 3 |
-| Harita | Leaflet, react-leaflet, Esri World Dark Gray (anahtarsız) |
-| Optimizasyon | NetworkX, A* pathfinding, OpenAP |
-| Yapay Zekâ | PyTorch, CUDA, scikit-learn |
-| Veri Kaynakları | OpenSky Network, AviationWeather.gov, Open-Meteo (GFS), OpenWeatherMap (yedek), OurAirports, hexdb.io |
-| Kalıcılık | SQLite (`backend/data/savings.db`) |
+| Frontend | React 18, TypeScript, Vite, Tailwind CSS, Leaflet, D3.js, Lucide |
+| Backend | FastAPI, Python 3.10+, NetworkX, httpx, SQLite |
+| Fizik | OpenAP (drag polar, motor, cost index, fazlar, azalan kütle) |
+| ML | PyTorch, Gaussian NLL, scikit-learn (GroupShuffleSplit) |
+| Veri | OpenSky Network, AviationWeather.gov, Open-Meteo GFS, OpenWeatherMap, OurAirports, hexdb.io |
 | Test / CI | pytest, Playwright, GitHub Actions |
-| Animasyonlar | D3.js (globe), CSS animations, Lucide icons |
 
 ---
 
 ## 📋 Proje Bilgisi
 
-<table>
-  <tbody>
-    <tr>
-      <td><strong>Geliştirici Takım</strong></td>
-      <td><strong>İnoTürk</strong></td>
-    </tr>
-    <tr>
-      <td><strong>Program</strong></td>
-      <td>Deneyap Takımlaşma Projesi 2026</td>
-    </tr>
-    <tr>
-      <td><strong>Lisans</strong></td>
-      <td>MIT</td>
-    </tr>
-  </tbody>
-</table>
+| | |
+|---|---|
+| **Geliştirici Takım** | **İnoTürk** |
+| **Program** | Deneyap Takımlaşma Projesi 2026 |
+| **Lisans** | MIT |
 
 ---
 

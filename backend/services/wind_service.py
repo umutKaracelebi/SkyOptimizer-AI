@@ -2,7 +2,8 @@
 SkyOptimizer AI — Üst Seviye Rüzgâr Servisi (Open-Meteo / GFS)
 
 Cruise irtifalarındaki gerçek rüzgâr vektörlerini Open-Meteo üzerinden
-NOAA GFS modelinden çeker. API anahtarı gerekmez.
+NOAA GFS modelinden çeker. Ücretsiz uç nokta anahtarsızdır; ticari
+OPEN_METEO_API_KEY veya self-host OPEN_METEO_BASE_URL desteklenir.
 
 Üç boyut + zaman:
   • lat / lon   — rota boyunca dinamik örnekleme
@@ -13,16 +14,18 @@ Open-Meteo tek istekte birden fazla koordinatı ve basınç seviyesini
 desteklediği için 3 katman × 150 nokta birkaç HTTP çağrısıyla alınır.
 """
 
+import asyncio
 import math
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
 import httpx
 
+from config import OPEN_METEO_API_KEY, OPEN_METEO_BASE_URL
 from services.cache_manager import cache
 
 # ─── Sabitler ───────────────────────────────────────────────────────
-OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+OPEN_METEO_URL = OPEN_METEO_BASE_URL
 
 # Basınç seviyesi → yaklaşık irtifa (feet)
 PRESSURE_LEVEL_TO_ALT = {
@@ -84,8 +87,8 @@ async def get_winds_multi_level(
     out: dict = {lv: [None] * len(points) for lv in levels}
     missing: dict = {lv: [] for lv in levels}  # level → [(index, lat, lon)]
 
+    hour_key = target.strftime("%Y%m%d%H")
     for lv in levels:
-        hour_key = target.strftime("%Y%m%d%H")
         for i, (lat, lon) in enumerate(points):
             cached = cache.get("wind", _cache_key(lat, lon, lv, hour_key))
             if cached is not None:
@@ -93,35 +96,58 @@ async def get_winds_multi_level(
             else:
                 missing[lv].append((i, lat, lon))
 
-    # Tek istekte birden fazla seviye çekilir; eksik noktalar seviyeye göre
-    # birleştirilir (aynı koordinat kümesi genelde tüm seviyelerde eksiktir).
-    if any(missing[lv] for lv in levels):
-        # Ortak nokta listesi: seviye başına ayrı istek gerekmesin diye
-        # her seviye için kendi noktasını çekiyoruz ama tek istemcide.
-        async with httpx.AsyncClient(timeout=25) as client:
-            for lv in levels:
-                if not missing[lv]:
-                    continue
-                fetched = await _fetch_open_meteo(
-                    client, [(lat, lon) for _, lat, lon in missing[lv]],
-                    lv, target,
+    # Eksik noktaları ve basınç seviyelerini birleştirip tek Open-Meteo çağrısında çek (3x daha az HTTP)
+    missing_idx = sorted({i for lv in levels for i, _, _ in missing[lv]})
+    missing_levels = [lv for lv in levels if missing[lv]]
+    if missing_idx and missing_levels:
+        chunks = [
+            missing_idx[start:start + MAX_POINTS_PER_REQUEST]
+            for start in range(0, len(missing_idx), MAX_POINTS_PER_REQUEST)
+        ]
+        async with httpx.AsyncClient(timeout=20) as client:
+            chunk_results = await asyncio.gather(*(
+                _fetch_chunk_multi(
+                    client,
+                    [points[i] for i in idx_chunk],
+                    missing_levels,
+                    target,
                 )
-                hour_key = target.strftime("%Y%m%d%H")
-                for (i, lat, lon), wind in zip(missing[lv], fetched):
-                    if wind is None:
-                        wind = await _owm_extrapolated(lat, lon, lv)
-                    wind = {
-                        **wind,
-                        "latitude": lat,
-                        "longitude": lon,
-                        "level_mb": lv,
-                        "valid_time": target.isoformat(),
-                        "approx_altitude_ft": wind.get(
-                            "approx_altitude_ft",
-                            PRESSURE_LEVEL_TO_ALT.get(lv, 30000),
-                        ),
-                    }
-                    out[lv][i] = wind
+                for idx_chunk in chunks
+            ))
+
+        fetched_by_level: dict[int, dict[int, Optional[dict]]] = {
+            lv: {} for lv in missing_levels
+        }
+        for idx_chunk, res_map in zip(chunks, chunk_results):
+            for lv in missing_levels:
+                vals = res_map.get(lv) or [None] * len(idx_chunk)
+                for pt_i, wind in zip(idx_chunk, vals):
+                    fetched_by_level[lv][pt_i] = wind
+
+        allow_owm = len(missing_idx) <= 6
+        for lv in missing_levels:
+            for i, lat, lon in missing[lv]:
+                wind = fetched_by_level[lv].get(i)
+                if wind is None:
+                    wind = (
+                        await _owm_extrapolated(lat, lon, lv)
+                        if allow_owm
+                        else _fallback_wind(lv)
+                    )
+                wind = {
+                    **wind,
+                    "latitude": lat,
+                    "longitude": lon,
+                    "level_mb": lv,
+                    "valid_time": target.isoformat(),
+                    "approx_altitude_ft": wind.get(
+                        "approx_altitude_ft",
+                        PRESSURE_LEVEL_TO_ALT.get(lv, 30000),
+                    ),
+                }
+                out[lv][i] = wind
+                # Geçici 429/fallback sonuçları 15 dk cache'i zehirlemesin
+                if wind.get("source") != "fallback":
                     cache.set("wind", _cache_key(lat, lon, lv, hour_key), wind)
 
     return out
@@ -238,6 +264,78 @@ async def _fetch_open_meteo(
     return out[:len(points)]
 
 
+async def _fetch_chunk_multi(
+    client: httpx.AsyncClient,
+    chunk: list,
+    levels: list[int],
+    target: datetime,
+) -> dict[int, list]:
+    """Tek Open-Meteo isteğinde bir koordinat grubu için tüm basınç seviyelerini çek."""
+    empty = {lv: [None] * len(chunk) for lv in levels}
+    if not chunk or not levels:
+        return empty
+
+    hourly_vars = ",".join(_var_name(lv) for lv in levels)
+    params = {
+        "latitude": ",".join(f"{lat:.2f}" for lat, _ in chunk),
+        "longitude": ",".join(f"{lon:.2f}" for _, lon in chunk),
+        "hourly": hourly_vars,
+        "models": "gfs_global",
+        "wind_speed_unit": "kn",
+        "forecast_days": _forecast_days(target),
+        "past_days": _past_days(target),
+        "timezone": "UTC",
+    }
+    if OPEN_METEO_API_KEY:
+        params["apikey"] = OPEN_METEO_API_KEY
+
+    try:
+        response = await client.get(OPEN_METEO_URL, params=params)
+        if response.status_code != 200:
+            print(f"[UYARI] Open-Meteo HTTP {response.status_code}: {response.text[:120]}")
+            return empty
+        data = response.json()
+    except Exception as e:
+        print(f"[UYARI] Open-Meteo isteği başarısız: {e}")
+        return empty
+
+    items = data if isinstance(data, list) else [data]
+    if len(items) != len(chunk):
+        print(
+            f"[UYARI] Open-Meteo beklenen {len(chunk)} nokta yerine "
+            f"{len(items)} döndürdü."
+        )
+
+    out: dict[int, list] = {lv: [] for lv in levels}
+    for item in items:
+        hourly = item.get("hourly") or {}
+        times = hourly.get("time") or []
+        idx = _nearest_hour_index(times, target)
+        for lv in levels:
+            eff_lv = lv if lv in SUPPORTED_LEVELS else 300
+            speeds = hourly.get(f"wind_speed_{eff_lv}hPa") or []
+            dirs = hourly.get(f"wind_direction_{eff_lv}hPa") or []
+            if idx is None or idx >= len(speeds) or speeds[idx] is None:
+                out[lv].append(None)
+                continue
+            speed_kts = float(speeds[idx])
+            direction = dirs[idx] if idx < len(dirs) and dirs[idx] is not None else 0
+            out[lv].append({
+                "wind_speed_kts": round(speed_kts, 1),
+                "wind_speed_ms": round(speed_kts * 0.514444, 1),
+                "wind_direction": round(float(direction), 0),
+                "approx_altitude_ft": PRESSURE_LEVEL_TO_ALT.get(eff_lv, 30000),
+                "valid_time": target.isoformat(),
+                "source": "open-meteo-gfs",
+            })
+
+    for lv in levels:
+        while len(out[lv]) < len(chunk):
+            out[lv].append(None)
+        out[lv] = out[lv][:len(chunk)]
+    return out
+
+
 async def _fetch_chunk(
     client: httpx.AsyncClient, chunk: list, level_mb: int, target: datetime,
 ) -> list:
@@ -252,6 +350,8 @@ async def _fetch_chunk(
         "past_days": _past_days(target),
         "timezone": "UTC",
     }
+    if OPEN_METEO_API_KEY:
+        params["apikey"] = OPEN_METEO_API_KEY
 
     try:
         response = await client.get(OPEN_METEO_URL, params=params)
@@ -330,25 +430,33 @@ def _nearest_hour_index(times: list, target: Optional[datetime] = None) -> Optio
 #  Rota örnekleme
 # ═══════════════════════════════════════════════════════════════════
 
-def sampling_plan(distance_nm: float, corridor_offsets_nm=(0, -80, 80)) -> dict:
+def sampling_plan(distance_nm: float, corridor_offsets_nm: Optional[tuple] = None) -> dict:
     """
     Rota uzunluğuna göre dinamik rüzgâr örnekleme planı.
 
-    Sabit 21 örnek kısa rotalarda gereksiz sık, 7.000 NM'lik rotalarda
-    ise 240 NM'de bir (çok seyrek) oluyordu. Artık hedef ~150 NM aralık;
-    alt/üst sınırlarla istek sayısı kontrol altında tutuluyor.
+    Hedef ~150 NM boylam aralığı ve 3 koridor ofseti: uzun menzilde
+    (>1200 NM) ±150 NM, kısa/orta menzilde ±80 NM kapsanır.
 
     Returns:
-        {"samples": [...], "spacing_nm": float, "offsets_nm": [...]}
+        {"base_points": int, "spacing_nm": float, "offsets_nm": [...]}
     """
     distance_nm = max(1.0, float(distance_nm))
     base_points = int(math.ceil(distance_nm / 150.0))
     base_points = max(6, min(48, base_points))
     spacing_nm = distance_nm / base_points
+    if corridor_offsets_nm is None:
+        if distance_nm > 2200.0:
+            offsets = (0, -200, 200)
+        elif distance_nm > 1200.0:
+            offsets = (0, -150, 150)
+        else:
+            offsets = (0, -80, 80)
+    else:
+        offsets = tuple(corridor_offsets_nm)
     return {
         "base_points": base_points,
         "spacing_nm": round(spacing_nm, 1),
-        "offsets_nm": list(corridor_offsets_nm),
+        "offsets_nm": list(offsets),
     }
 
 
@@ -357,7 +465,7 @@ def build_sample_points(
     distance_nm: float,
 ) -> list:
     """
-    Great-circle hattı + koridor ofsetleri için örnek koordinatlar.
+    Great-circle hattı + yerel kerterize dik koridor ofsetleri için örnek koordinatlar.
 
     Returns:
         [(lat, lon), ...] — ofsetler dahil
@@ -366,19 +474,92 @@ def build_sample_points(
 
     plan = sampling_plan(distance_nm)
     base = great_circle_waypoints(lat1, lon1, lat2, lon2, plan["base_points"])
-    bearing = initial_bearing(lat1, lon1, lat2, lon2)
-    perp_rad = math.radians((bearing + 90) % 360)
 
     points = []
-    for gc_lat, gc_lon in base:
+    n_base = len(base)
+    for i, (gc_lat, gc_lon) in enumerate(base):
+        if i == 0 and n_base > 1:
+            local_brg = initial_bearing(gc_lat, gc_lon, base[1][0], base[1][1])
+        elif i > 0:
+            local_brg = initial_bearing(base[i - 1][0], base[i - 1][1], gc_lat, gc_lon)
+        else:
+            local_brg = initial_bearing(lat1, lon1, lat2, lon2)
+        perp_rad = math.radians((local_brg + 90.0) % 360.0)
+        cos_lat = max(math.cos(math.radians(gc_lat)), 0.05)
         for offset_nm in plan["offsets_nm"]:
             offset_deg = offset_nm / 60.0
-            sample_lat = gc_lat + offset_deg * math.cos(perp_rad)
-            sample_lon = gc_lon + offset_deg * math.sin(perp_rad) / max(
-                math.cos(math.radians(gc_lat)), 0.01
-            )
+            sample_lat = max(-89.0, min(89.0, gc_lat + offset_deg * math.cos(perp_rad)))
+            sample_lon = ((gc_lon + offset_deg * math.sin(perp_rad) / cos_lat + 180.0) % 360.0) - 180.0
             points.append((sample_lat, sample_lon))
     return points
+
+
+def wind_map_to_vectors(wind_map: dict) -> list[tuple[float, float, float, float]]:
+    """{(lat, lon): {'speed', 'dir'}} haritasını (lat, lon, u, v) vektör listesine çevir."""
+    if not wind_map:
+        return []
+    vecs: list[tuple[float, float, float, float]] = []
+    for (plat, plon), data in wind_map.items():
+        spd = float(data.get("speed", 0.0) or 0.0)
+        dr = float(data.get("dir", 0.0) or 0.0)
+        rad = math.radians(dr)
+        # Meteorolojik yön geldiği yöndür; vektör gittiği yöne bakar.
+        u = -spd * math.sin(rad)
+        v = -spd * math.cos(rad)
+        lon_norm = ((float(plon) + 180.0) % 360.0) - 180.0
+        vecs.append((float(plat), lon_norm, u, v))
+    return vecs
+
+
+def interpolate_wind_uv(
+    vectors: list[tuple[float, float, float, float]],
+    lat: float,
+    lon: float,
+    k: int = 4,
+) -> tuple[float, float]:
+    """
+    En yakın k rüzgâr örneği üzerinde ters-mesafe ağırlıklı (IDW) yumuşak (u, v) enterpolasyonu.
+
+    Tarih çizgisi (±180°) sarımı ve cos(lat) boylam ölçeklemesi uygulanır;
+    tek veya sabit değerli haritalarda tam o vektörü döndürür.
+    """
+    if not vectors:
+        return 0.0, 0.0
+    lon_norm = ((float(lon) + 180.0) % 360.0) - 180.0
+    cos_lat = max(math.cos(math.radians(lat)), 0.05)
+
+    # En yakın k adayı koru (k=4 küçük olduğu için basit liste hızlıdır)
+    nearest: list[tuple[float, float, float]] = []
+    max_d = float("inf")
+    for plat, plon, u, v in vectors:
+        dlon = abs(plon - lon_norm)
+        if dlon > 180.0:
+            dlon = 360.0 - dlon
+        dlat = plat - lat
+        d_sq = dlat * dlat + (dlon * cos_lat) ** 2
+        if len(nearest) < k:
+            nearest.append((d_sq, u, v))
+            if len(nearest) == k:
+                nearest.sort(key=lambda item: item[0])
+                max_d = nearest[-1][0]
+        elif d_sq < max_d:
+            nearest[-1] = (d_sq, u, v)
+            nearest.sort(key=lambda item: item[0])
+            max_d = nearest[-1][0]
+
+    w_sum = 0.0
+    u_sum = 0.0
+    v_sum = 0.0
+    for d_sq, u, v in nearest:
+        if d_sq < 1e-8:
+            return u, v
+        w = 1.0 / (d_sq + 1e-4)
+        w_sum += w
+        u_sum += w * u
+        v_sum += w * v
+    if w_sum <= 0.0:
+        return 0.0, 0.0
+    return u_sum / w_sum, v_sum / w_sum
 
 
 def build_wind_map(points: list, winds: list) -> dict:

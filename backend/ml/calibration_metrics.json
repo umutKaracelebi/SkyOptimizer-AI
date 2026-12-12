@@ -1,0 +1,142 @@
+{
+  "generated_at": "2026-11-24T17:25:03+00:00",
+  "dataset": {
+    "rows": 4598,
+    "routes": 2112,
+    "aircraft_types": 49,
+    "date_min": "2026-11-22T12:49:57Z",
+    "date_max": "2026-11-24T14:55:07Z",
+    "train": 3022,
+    "val": 663,
+    "test": 913,
+    "split": "GroupShuffleSplit by route_key",
+    "distance_min_nm": 85.1,
+    "distance_max_nm": 5466.4,
+    "cruise_alt_min_ft": 10000.0,
+    "cruise_alt_max_ft": 39000.0
+  },
+  "model": {
+    "name": "ADS-B residual time calibration",
+    "architecture": "MLP 18→128→128→64→2 (Gaussian NLL)",
+    "params": 27330,
+    "device": "cuda",
+    "best_epoch": 103,
+    "best_val_nll": -2.4277,
+    "global_factor_train": 1.1554,
+    "target": "log(actual_time_min / physics_time_min)"
+  },
+  "metrics": {
+    "physics": {
+      "mape_pct": 12.79,
+      "mae_min": 17.014,
+      "rmse_min": 22.899,
+      "r2": 0.9776,
+      "bias_pct": -11.682
+    },
+    "global_factor": {
+      "mape_pct": 9.144,
+      "mae_min": 20.068,
+      "rmse_min": 36.594,
+      "r2": 0.9428,
+      "bias_pct": 2.043
+    },
+    "ml_calibrated": {
+      "mape_pct": 4.412,
+      "mae_min": 6.549,
+      "rmse_min": 11.2,
+      "r2": 0.9946,
+      "bias_pct": 0.012,
+      "mape_improvement_vs_physics_pct": 65.5,
+      "mape_improvement_vs_global_pct": 51.75
+    },
+    "uncertainty": {
+      "coverage_80_pct": 77.88,
+      "coverage_90_pct": 87.73,
+      "median_interval_width_80_pct": 12.74,
+      "mean_sigma_log": 0.0509
+    }
+  },
+  "by_distance": [
+    {
+      "band_nm": "<300",
+      "n": 128,
+      "ml_mape_pct": 6.124,
+      "ml_mae_min": 2.887,
+      "ml_rmse_min": 3.617,
+      "ml_r2": 0.8148,
+      "ml_bias_pct": -0.783,
+      "physics_mape_pct": 24.628
+    },
+    {
+      "band_nm": "300-800",
+      "n": 348,
+      "ml_mape_pct": 5.383,
+      "ml_mae_min": 4.918,
+      "ml_rmse_min": 7.009,
+      "ml_r2": 0.901,
+      "ml_bias_pct": 0.147,
+      "physics_mape_pct": 15.34
+    },
+    {
+      "band_nm": "800-1500",
+      "n": 184,
+      "ml_mape_pct": 3.556,
+      "ml_mae_min": 5.891,
+      "ml_rmse_min": 8.396,
+      "ml_r2": 0.9117,
+      "ml_bias_pct": 0.257,
+      "physics_mape_pct": 8.425
+    },
+    {
+      "band_nm": "1500-3000",
+      "n": 142,
+      "ml_mape_pct": 3.04,
+      "ml_mae_min": 8.758,
+      "ml_rmse_min": 12.702,
+      "ml_r2": 0.9613,
+      "ml_bias_pct": -0.033,
+      "physics_mape_pct": 6.572
+    },
+    {
+      "band_nm": ">3000",
+      "n": 111,
+      "ml_mape_pct": 2.567,
+      "ml_mae_min": 14.146,
+      "ml_rmse_min": 23.225,
+      "ml_r2": 0.9324,
+      "ml_bias_pct": 0.16,
+      "physics_mape_pct": 6.336
+    }
+  ],
+  "by_class": [
+    {
+      "aircraft_class": "heavy",
+      "n": 182,
+      "ml_mape_pct": 3.47,
+      "physics_mape_pct": 8.316
+    },
+    {
+      "aircraft_class": "narrow",
+      "n": 609,
+      "ml_mape_pct": 4.645,
+      "physics_mape_pct": 13.424
+    },
+    {
+      "aircraft_class": "regional",
+      "n": 102,
+      "ml_mape_pct": 5.088,
+      "physics_mape_pct": 17.863
+    },
+    {
+      "aircraft_class": "unknown",
+      "n": 17,
+      "ml_mape_pct": 1.657,
+      "physics_mape_pct": 5.475
+    }
+  ],
+  "notes": [
+    "Fizik baseline'ı her uçuş için aday cruise seviyeleri arasından minimum yakıtla seçilen OpenAP profilidir.",
+    "Test kümesi rota grubu bazında ayrılmıştır; aynı rota eğitimde ve testte birlikte bulunmaz.",
+    "Yakıt için ADS-B'de doğrudan ölçüm yoktur; kalibre edilmiş süre faktörü yakıt tahminine oransal uygulanır ve bu bir varsayımdır."
+  ]
+}

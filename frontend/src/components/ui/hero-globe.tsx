@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import RotatingEarth from '@/components/ui/wireframe-dotted-globe';
 import { DottedSurface } from '@/components/ui/dotted-surface';
 import { Plane, Wind, Brain, Database, Leaf, Globe, BarChart3, Zap, Shield, ArrowDown, ChevronRight } from 'lucide-react';
+import { getConfig } from '@/services/api';
 
 /* DottedSurface Three.js bileşeni import edildi */
 
@@ -78,6 +79,11 @@ function FadeInUp({ children, delay = 0, className = '' }: { children: React.Rea
 
 export default function HeroGlobe() {
   const navigate = useNavigate();
+  const [version, setVersion] = useState('0.4.0');
+
+  useEffect(() => {
+    getConfig().then(cfg => setVersion(cfg.version)).catch(() => { /* varsayılan */ });
+  }, []);
 
   useEffect(() => {
     const style = document.createElement('style');
@@ -112,9 +118,9 @@ export default function HeroGlobe() {
     <div className="relative bg-black text-white overflow-x-hidden">
 
       {/* ═══ BÖLÜM 1 — HERO ══════════════════════════════════════ */}
-      <section className="relative min-h-screen overflow-hidden">
+      <section className="relative min-h-[100svh] lg:min-h-screen overflow-hidden">
         {/* DottedSurface — alt katman, yerçekimi çukuru dünyanın altında (biraz daha arkaya çekildi) */}
-        <DottedSurface className="z-[1] opacity-80" gravityX={0.5} gravityY={0.46} />
+        <DottedSurface className="z-[1] opacity-50 lg:opacity-80" gravityX={0.5} gravityY={0.46} />
 
         {/* Siyah maske — noktaları dünya arkasında gizle (boyutu 52vmin yapılarak saydamlık giderildi) */}
         <div className="absolute inset-0 w-full h-full z-[2] flex items-center justify-center pointer-events-none">
@@ -123,7 +129,7 @@ export default function HeroGlobe() {
 
         {/* Dönen Dünya — üst katman (büyütüldü ve arkadaki çukura hizalandı) */}
         <div className="absolute inset-0 w-full h-full z-[3] flex items-center justify-center pointer-events-none">
-          <div className="relative opacity-60 md:opacity-80" style={{ width: '65vmin', height: '65vmin', marginTop: '-3.5vh' }}>
+          <div className="relative opacity-25 md:opacity-60 lg:opacity-80" style={{ width: '78vmin', height: '78vmin', marginTop: '-3.5vh' }}>
             <RotatingEarth width={1100} height={1100} className="w-full h-full" />
           </div>
         </div>
@@ -141,7 +147,7 @@ export default function HeroGlobe() {
                 SKYOPTIMIZER<span className="text-cyan-600 text-xs lg:text-sm ml-1 font-normal">AI</span>
               </div>
               <div className="h-3 lg:h-4 w-px bg-cyan-500/40"></div>
-              <span className="text-cyan-500/60 text-[8px] lg:text-[10px] font-mono">v0.1.0</span>
+              <span className="text-cyan-500/60 text-[8px] lg:text-[10px] font-mono">v{version}</span>
             </div>
             <div className="hidden lg:flex items-center gap-3 text-[10px] font-mono text-cyan-500/60">
               <span className="flex items-center gap-1">
@@ -161,7 +167,7 @@ export default function HeroGlobe() {
         <div className="absolute bottom-0 right-0 w-8 h-8 lg:w-12 lg:h-12 border-b-2 border-r-2 border-cyan-500/30 z-20"></div>
 
         {/* Hero İçerik */}
-        <div className="relative z-10 flex min-h-screen items-center pt-16 lg:pt-0">
+        <div className="relative z-10 flex min-h-[100svh] items-start pt-24 pb-16 lg:min-h-screen lg:items-center lg:pt-0 lg:pb-0">
           <div className="container mx-auto px-6 lg:px-16 lg:ml-[8%]">
             <div className="max-w-xl relative">
               <div className="flex items-center gap-2 mb-3 opacity-60 slide-in" style={{ animationDelay: '0.2s' }}>
@@ -235,7 +241,7 @@ export default function HeroGlobe() {
         </div>
 
         {/* Scroll İndikatörü */}
-        <div className="absolute bottom-12 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 opacity-40 float-anim">
+        <div className="hidden lg:flex absolute bottom-12 left-1/2 -translate-x-1/2 z-20 flex-col items-center gap-1 opacity-40 float-anim">
           <span className="text-cyan-500 text-[8px] font-mono tracking-widest">KEŞFET</span>
           <ArrowDown size={14} className="text-cyan-500" />
         </div>

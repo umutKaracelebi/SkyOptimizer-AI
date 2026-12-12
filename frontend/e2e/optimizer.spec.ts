@@ -67,8 +67,11 @@ test("rota optimizasyonu sonuçları ve irtifa taraması gösterilir", async ({ 
   await mockApi(page);
   await page.goto(ROUTE);
 
-  await expect(page.getByText("AĞIRLIKLI MALİYET")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText(/yakıt tasarrufu/)).toContainText("%1.16");
+  await expect(page.getByText("ROTA KARŞILAŞTIRMA")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("ML vs GERÇEK UÇUŞ")).toBeVisible();
+  await expect(page.getByText("ML vs STATİK FİZİK").first()).toBeVisible();
+  await expect(page.getByText("ML TASARRUFU · STANDART → OPTİMİZE").first()).toBeVisible();
+  await expect(page.getByText("ML vs STATİK FİZİK · MUTLAK")).toBeVisible();
 
   // İrtifa katmanı taraması: üç seviye de tabloda olmalı.
   await page.getByText("İRTİFA KATMANI TARAMASI").click();
@@ -83,7 +86,7 @@ test("rota optimizasyonu sonuçları ve irtifa taraması gösterilir", async ({ 
 test("canlı trafik uçak ikonlarıyla çizilir, tıklanınca detay paneli açılır", async ({ page }) => {
   await mockApi(page);
   await page.goto(ROUTE);
-  await expect(page.getByText("AĞIRLIKLI MALİYET")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("ROTA KARŞILAŞTIRMA")).toBeVisible({ timeout: 15_000 });
 
   await page.getByRole("button", { name: "KAPALI" }).click();
 
@@ -107,17 +110,19 @@ test("canlı trafik uçak ikonlarıyla çizilir, tıklanınca detay paneli açı
   await expect(page.getByText("ROTA").first()).toBeVisible();
 });
 
-test("gerçek uçuş doğrulaması ADS-B izini modele karşı gösterir", async ({ page }) => {
+test("gerçek uçuş ve ML kalibrasyonu ADS-B iziyle karşılaştırılır", async ({ page }) => {
   await mockApi(page);
   await page.goto(ROUTE);
-  await expect(page.getByText("AĞIRLIKLI MALİYET")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("ROTA KARŞILAŞTIRMA")).toBeVisible({ timeout: 15_000 });
 
-  await page.getByRole("button", { name: "ÇALIŞTIR" }).click();
-
-  await expect(page.getByText("BAW679")).toBeVisible();
+  await expect(page.getByText("BAW679").first()).toBeVisible();
   await expect(page.getByText("G-TTNR")).toBeVisible();
   await expect(page.getByText("245 iz noktası")).toBeVisible();
-  await expect(page.getByText(/Gerçek uçuş bu modelde daha verimli/)).toBeVisible();
+  await expect(page.getByText(/Gerçek uçuş A20N; seçilen B738 değil/)).toBeVisible();
+  await expect(page.getByText(/yalnızca ML ile ADS-B gerçeğini/)).toBeVisible();
+  await expect(
+    page.getByTestId("ml-real-panel").getByText("FİZİK", { exact: true })
+  ).toHaveCount(0);
 });
 
 
@@ -125,7 +130,7 @@ test("paylaşım linki ve JSON raporu çalışır", async ({ page, context }) =>
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await mockApi(page);
   await page.goto(ROUTE);
-  await expect(page.getByText("AĞIRLIKLI MALİYET")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("ROTA KARŞILAŞTIRMA")).toBeVisible({ timeout: 15_000 });
 
   await page.getByRole("button", { name: "PAYLAŞ" }).click();
   const shared = await page.evaluate(() => navigator.clipboard.readText());
@@ -159,35 +164,12 @@ test("güvenilmez iz karşılaştırma iddiası üretmez", async ({ page }) => {
   });
 
   await page.goto(ROUTE);
-  await expect(page.getByText("AĞIRLIKLI MALİYET")).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: "ÇALIŞTIR" }).click();
-
+  await expect(page.getByText("ROTA KARŞILAŞTIRMA")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("ml-real-unreliable")).toBeVisible();
   await expect(page.getByText(/yalnızca %5'ini kapsıyor/)).toBeVisible();
-  await expect(page.getByText("FARK (AŞIM)")).toHaveCount(0);
-  await expect(page.getByText("BAW679")).toBeVisible();
-});
-
-
-test("vekil performans tipi ve belirsizlik bandı gösterilir", async ({ page }) => {
-  await mockApi(page);
-  await page.route("**/api/validate", (route) =>
-    route.fulfill({
-      status: 200,
-      headers: CORS,
-      contentType: "application/json",
-      body: JSON.stringify(fixture("validate-proxy.json")),
-    })
-  );
-
-  await page.goto(ROUTE);
-  await expect(page.getByText("AĞIRLIKLI MALİYET")).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: "ÇALIŞTIR" }).click();
-
-  await expect(page.getByText("VIR26Q")).toBeVisible();
-  await expect(page.getByText("A339 → A333 vekil")).toBeVisible();
-  await expect(page.getByText(/Fark \(%5.5\)/)).toBeVisible();
-  await expect(page.getByText(/±%8 belirsizliği içinde/)).toBeVisible();
-  await expect(page.getByText("FARK (BELİRSİZ)", { exact: true })).toBeVisible();
-  await page.getByText("Varsayımlar ▾").click();
-  await expect(page.getByText(/A333 vekil performansı/)).toBeVisible();
+  await expect(page.getByText("BAW679").first()).toBeVisible();
+  const realPanel = page.getByTestId("ml-real-panel");
+  await expect(realPanel.getByText("ML TASARRUFU · STANDART → OPTİMİZE")).toHaveCount(0);
+  await expect(realPanel.getByText("ML SÜRE HATASI")).toHaveCount(0);
+  await expect(realPanel.getByText("ML YAKIT HATASI")).toHaveCount(0);
 });

@@ -297,3 +297,115 @@ def test_haversine_symmetry():
     assert haversine_nm(41, 29, 51.47, -0.45) == pytest.approx(
         haversine_nm(51.47, -0.45, 41, 29), abs=1e-6
     )
+
+
+def test_wind_multi_level_single_query_and_no_429_hang(monkeypatch):
+    """3 basınç seviyesi tek Open-Meteo çağrısında birleşmeli; 429'da OWM'e takılmamalı."""
+    import services.wind_service as ws
+    from services.cache_manager import cache
+
+    calls = []
+    owm_calls = []
+
+    class _FakeResp:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = "rate limit"
+
+        def json(self):
+            return self._payload
+
+    async def fake_get_ok(self, url, params=None, **kwargs):
+        calls.append(params)
+        lats = params["latitude"].split(",")
+        now_ts = "2026-12-06T08:00"
+        return _FakeResp(
+            200,
+            [
+                {
+                    "hourly": {
+                        "time": [now_ts],
+                        "wind_speed_200hPa": [80.0],
+                        "wind_direction_200hPa": [270.0],
+                        "wind_speed_250hPa": [65.0],
+                        "wind_direction_250hPa": [265.0],
+                        "wind_speed_300hPa": [50.0],
+                        "wind_direction_300hPa": [260.0],
+                    }
+                }
+                for _ in lats
+            ],
+        )
+
+    async def fake_owm(lat, lon, lv):
+        owm_calls.append((lat, lon, lv))
+        return {"wind_speed_kts": 20.0, "wind_direction": 270.0, "source": "owm_extrapolated"}
+
+    monkeypatch.setattr(ws.httpx.AsyncClient, "get", fake_get_ok)
+    monkeypatch.setattr(ws, "_owm_extrapolated", fake_owm)
+
+    # 1) Benzersiz koordinatlarla 3 seviye -> yalnızca 1 Open-Meteo GET çağrısı
+    pts_ok = [(11.11 + i * 0.1, 22.22 + i * 0.1) for i in range(4)]
+    res_ok = run(ws.get_winds_multi_level(pts_ok, [300, 250, 200], "2026-12-06T08:00:00Z"))
+    assert len(calls) == 1
+    assert "wind_speed_200hPa" in calls[0]["hourly"]
+    assert "wind_speed_300hPa" in calls[0]["hourly"]
+    assert res_ok[200][0]["wind_speed_kts"] == 80.0
+    assert res_ok[300][0]["wind_speed_kts"] == 50.0
+
+    # 2) HTTP 429 (>8 eksik nokta) -> OWM çağrılmaz ve fallback önbelleğe yazılmaz
+    calls.clear()
+
+    async def fake_get_429(self, url, params=None, **kwargs):
+        calls.append(params)
+        return _FakeResp(429)
+
+    monkeypatch.setattr(ws.httpx.AsyncClient, "get", fake_get_429)
+    pts_429 = [(33.33 + i * 0.1, 44.44 + i * 0.1) for i in range(10)]
+    res_429 = run(ws.get_winds_multi_level(pts_429, [300, 250, 200], "2026-12-06T08:00:00Z"))
+    assert len(calls) == 1
+    assert len(owm_calls) == 0
+    assert res_429[300][0]["source"] == "fallback"
+    assert cache.get("wind", ws._cache_key(pts_429[0][0], pts_429[0][1], 300, "2026120608")) is None
+
+
+
+def test_get_winds_multi_level_combines_levels_and_fast_fallback(monkeypatch):
+    """Tüm basınç seviyeleri tek istekte birleştirilmeli; 429'da OWM'e saplanmadan fallback dönmeli."""
+    from services import wind_service
+    from services.cache_manager import cache
+
+    calls = []
+    owm_calls = []
+
+    async def fake_multi(client, chunk, levels, target):
+        calls.append((len(chunk), tuple(levels)))
+        # HTTP 429 simülasyonu: tüm seviyeler None döner
+        return {lv: [None] * len(chunk) for lv in levels}
+
+    async def fail_owm(lat, lon, lv):
+        owm_calls.append((lat, lon, lv))
+        raise AssertionError("Toplu 429'da sıralı OWM çağrılmamalı")
+
+    monkeypatch.setattr(wind_service, "_fetch_chunk_multi", fake_multi)
+    monkeypatch.setattr(wind_service, "_owm_extrapolated", fail_owm)
+
+    # 10 benzersiz koordinat (>6) × 3 basınç seviyesi
+    pts = [(10.12 + i * 0.37, 20.11 + i * 0.41) for i in range(10)]
+    valid_time = "2026-06-15T12:00:00Z"
+    res = run(wind_service.get_winds_multi_level(pts, (300, 250, 200), valid_time=valid_time))
+
+    # 3 seviye tek Open-Meteo chunk çağrısında birleşmiş olmalı
+    assert len(calls) == 1
+    assert calls[0] == (10, (200, 250, 300))
+    assert owm_calls == []
+    for lv in (200, 250, 300):
+        assert len(res[lv]) == 10
+        assert all(w["source"] == "fallback" for w in res[lv])
+
+    # Fallback sonuçları cache'i zehirlememeli
+    for lv in (200, 250, 300):
+        key = wind_service._cache_key(pts[0][0], pts[0][1], lv, "2026061512")
+        assert cache.get("wind", key) is None
+

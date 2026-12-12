@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import {
-  Plane, Wind, BarChart3, ArrowLeft, Search, Loader2, MapPin,
+  Plane, BarChart3, ArrowLeft, Search, Loader2, MapPin,
   Radio, Eye, EyeOff, Gauge, Clock, Layers, Share2, Download, Printer,
   Check, AlertTriangle, ChevronDown,
 } from 'lucide-react';
@@ -23,7 +23,7 @@ import StatsPanel from '../components/ui/StatsPanel';
 import type { SavingsData } from '../components/ui/StatsPanel';
 import WeatherCard from '../components/ui/WeatherCard';
 import AircraftDetailPanel from '../components/ui/AircraftDetailPanel';
-import ValidationCard from '../components/ui/ValidationCard';
+import ComparisonPanel from '../components/ui/ComparisonPanel';
 import {
   aircraftIcon, aircraftLegendSvg, AIRCRAFT_CLASS_LABELS,
   AIRCRAFT_CLASS_COLORS,
@@ -184,19 +184,44 @@ function distanceToRoute(
 }
 
 /* ── Harita görünümünü güncelleyen yardımcı ─────────────────────── */
-function MapUpdater({ center, zoom, bounds }: {
+function MapUpdater({ center, zoom, bounds, resizeKey }: {
   center: [number, number]; zoom: number;
   bounds?: [[number, number], [number, number]] | null;
+  resizeKey?: string;
 }) {
   const map = useMap();
+  const boundsKey = bounds
+    ? `${bounds[0][0].toFixed(3)},${bounds[0][1].toFixed(3)},${bounds[1][0].toFixed(3)},${bounds[1][1].toFixed(3)}`
+    : '';
+  const centerKey = `${center[0].toFixed(3)},${center[1].toFixed(3)},${zoom}`;
 
   useEffect(() => {
-    if (bounds) {
-      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 8 });
-    } else {
-      map.setView(center, zoom);
+    const container = map.getContainer();
+    const invalidate = () => map.invalidateSize({ animate: false });
+    const t1 = setTimeout(invalidate, 120);
+    const t2 = setTimeout(invalidate, 380);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && container) {
+      ro = new ResizeObserver(() => invalidate());
+      ro.observe(container);
     }
-  }, [map, center, zoom, bounds]);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      ro?.disconnect();
+    };
+  }, [map, resizeKey]);
+
+  useEffect(() => {
+    map.invalidateSize({ animate: false });
+    if (bounds) {
+      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 8, animate: true });
+    } else {
+      map.setView(center, zoom, { animate: false });
+    }
+    // Yalnızca gerçek koordinat/sınır değiştiğinde yeniden odakla (tile iptallerini önler)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, boundsKey, centerKey]);
 
   return null;
 }
@@ -272,21 +297,22 @@ export default function OptimizerPage() {
 
   /* ── konfigürasyon ───────────────────────────────────────────── */
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const openskyHistoryHours = config?.opensky?.history_hours ?? 12;
   const aircraftOptions: AircraftTypeOption[] = config?.aircraft_types?.length
     ? config.aircraft_types
     : [
-        { code: 'B738', name: 'Boeing 737-800' },
-        { code: 'A320', name: 'Airbus A320' },
-        { code: 'A321', name: 'Airbus A321' },
-        { code: 'A20N', name: 'Airbus A320neo' },
-        { code: 'A21N', name: 'Airbus A321neo' },
-        { code: 'B77W', name: 'Boeing 777-300ER' },
-        { code: 'B789', name: 'Boeing 787-9' },
-        { code: 'A359', name: 'Airbus A350-900' },
-        { code: 'A388', name: 'Airbus A380-800' },
-        { code: 'E190', name: 'Embraer E190' },
-        { code: 'AT76', name: 'ATR 72-600' },
-      ];
+      { code: 'B738', name: 'Boeing 737-800' },
+      { code: 'A320', name: 'Airbus A320' },
+      { code: 'A321', name: 'Airbus A321' },
+      { code: 'A20N', name: 'Airbus A320neo' },
+      { code: 'A21N', name: 'Airbus A321neo' },
+      { code: 'B77W', name: 'Boeing 777-300ER' },
+      { code: 'B789', name: 'Boeing 787-9' },
+      { code: 'A359', name: 'Airbus A350-900' },
+      { code: 'A388', name: 'Airbus A380-800' },
+      { code: 'E190', name: 'Embraer E190' },
+      { code: 'AT76', name: 'ATR 72-600' },
+    ];
 
   /* ── state ──────────────────────────────────────────────────── */
   const [originQuery, setOriginQuery] = useState('');
@@ -308,11 +334,21 @@ export default function OptimizerPage() {
   const [mapBounds, setMapBounds] = useState<[[number, number], [number, number]] | null>(null);
   const [showMethodNotes, setShowMethodNotes] = useState(false);
   const [shareState, setShareState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [mobileView, setMobileView] = useState<'form' | 'map' | 'results'>('form');
 
   /* ── Türetilmiş rota değerleri (trafik filtresi de kullanıyor) ── */
-  const stdRoute = result?.standard_route;
   const optRoute = result?.optimized_route;
-  const savings = result?.savings;
+  const staticRouteWaypoints = result?.static_physics_route?.waypoints;
+
+  /* ── Harita rota katmanı ve altlık görünürlükleri ───────────── */
+  const [show4dRoute, setShow4dRoute] = useState(true);
+  const [show2dRoute, setShow2dRoute] = useState(true);
+  const [showRealRoute, setShowRealRoute] = useState(true);
+  const [routeRenderKey, setRouteRenderKey] = useState(0);
+  const routeSvgRenderer = useMemo(() => L.svg({ padding: 0.5 }), []);
+  const [basemap, setBasemap] = useState<'dark' | 'satellite' | 'light'>('dark');
+  const [darkFallback, setDarkFallback] = useState(false);
+  const tileErrCountRef = useRef(0);
 
   /* ── ADS-B canlı trafik state ──────────────────────────────── */
   const [showTraffic, setShowTraffic] = useState(false);
@@ -332,12 +368,14 @@ export default function OptimizerPage() {
   const [validation, setValidation] = useState<ValidationResult | null>(null);
   const [validationLoading, setValidationLoading] = useState(false);
   const [validationError, setValidationError] = useState('');
+  const validationReqIdRef = useRef(0);
 
   /* ── Stats state ───────────────────────────────────────────── */
   const [latestSavings, setLatestSavings] = useState<SavingsData | null>(null);
   const [statsRefreshKey, setStatsRefreshKey] = useState(0);
 
   const autoRunRef = useRef(false);
+  const resultsRef = useRef<HTMLDivElement>(null);
 
   /* ── konfigürasyonu yükle ─────────────────────────────────── */
   useEffect(() => {
@@ -422,10 +460,18 @@ export default function OptimizerPage() {
       if (data && 'error' in data && data.error) {
         setError(String(data.error));
       } else {
+        // 1) Optimizasyon sonucu gelir gelmez harita ve 4B RL vs 2B Fizik panelini HEMEN göster
         setResult(data);
+        setRouteRenderKey(k => k + 1);
         setStatsRefreshKey(k => k + 1);
+        if (window.matchMedia('(max-width: 1023px)').matches) {
+          setMobileView('map');
+        } else {
+          setTimeout(() => {
+            resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 120);
+        }
 
-        // Harita görünümü: optimize rota waypoint'lerine fitBounds
         const optWaypoints = data?.optimized_route?.waypoints;
         if (optWaypoints && optWaypoints.length > 0) {
           const unwrapped = toPolyline(optWaypoints);
@@ -452,12 +498,40 @@ export default function OptimizerPage() {
             cost_saved_usd: data.savings.cost_saved_usd || 0,
           });
         }
+
+        // 2) Gerçek ADS-B doğrulamasını arayüzü dondurmadan arka planda çalıştır
+        const reqId = ++validationReqIdRef.current;
+        setValidationLoading(true);
+        setValidationError('');
+        validateRoute({
+          origin: data.origin.icao,
+          destination: data.destination.icao,
+          aircraft_type: data.aircraft_type,
+          cost_index: ci,
+          optimization_weights: data.comparison_basis.weights,
+          hours: openskyHistoryHours,
+        })
+          .then(valData => {
+            if (validationReqIdRef.current === reqId) {
+              setValidation(valData);
+            }
+          })
+          .catch(ve => {
+            if (validationReqIdRef.current === reqId) {
+              setValidationError(`Doğrulama hatası: ${ve}`);
+            }
+          })
+          .finally(() => {
+            if (validationReqIdRef.current === reqId) {
+              setValidationLoading(false);
+            }
+          });
       }
     } catch (e) {
       setError(`Optimizasyon hatası: ${e}`);
     }
     setLoading(false);
-  }, [selectedOrigin, selectedDest, aircraftType, weights, costIndex, departureInput, avoidAirspace]);
+  }, [selectedOrigin, selectedDest, aircraftType, weights, costIndex, departureInput, avoidAirspace, openskyHistoryHours]);
 
   /* ── URL'den durum geri yükleme + otomatik çalıştırma ─────── */
   useEffect(() => {
@@ -543,30 +617,8 @@ export default function OptimizerPage() {
 
   const handlePrint = () => window.print();
 
-  /* ── gerçek uçuş doğrulama ───────────────────────────────── */
-  const handleValidate = async () => {
-    if (!selectedOrigin || !selectedDest) return;
-    setValidationLoading(true);
-    setValidationError('');
-    try {
-      const data = await validateRoute({
-        origin: selectedOrigin.icao,
-        destination: selectedDest.icao,
-        aircraft_type: aircraftType,
-        cost_index: costIndex,
-        optimization_weights: {
-          fuel: weights.fuel / 100,
-          time: weights.time / 100,
-          co2: weights.co2 / 100,
-        },
-        hours: 12,
-      });
-      setValidation(data);
-    } catch (e) {
-      setValidationError(`Doğrulama hatası: ${e}`);
-    }
-    setValidationLoading(false);
-  };
+  /* ── gerçek uçuş doğrulama handleOptimize içinde atomik çalışır ── */
+  const handleValidate = useCallback(async () => {}, []);
 
   /* ── hava sahası katmanı ─────────────────────────────────── */
   useEffect(() => {
@@ -602,9 +654,9 @@ export default function OptimizerPage() {
         routeLine = optRoute
           ? toPolyline(optRoute.waypoints)
           : [
-              [selectedOrigin.latitude, selectedOrigin.longitude],
-              [selectedDest.latitude, selectedDest.longitude],
-            ];
+            [selectedOrigin.latitude, selectedOrigin.longitude],
+            [selectedDest.latitude, selectedDest.longitude],
+          ];
 
         const lats = routeLine.map(p => p[0]);
         const lons = routeLine.map(p => p[1]);
@@ -691,7 +743,7 @@ export default function OptimizerPage() {
             <div className="font-mono text-cyan-400 text-base font-bold tracking-widest">
               SKYOPTIMIZER<span className="text-cyan-600 text-xs ml-1">AI</span>
             </div>
-            <div className="h-3 w-px bg-cyan-500/30" />
+            <div className="hidden sm:block h-3 w-px bg-cyan-500/30" />
             <span className="text-cyan-500/50 text-[10px] hidden sm:inline">ROTA OPTİMİZASYONU</span>
           </div>
           <div className="flex items-center gap-2 text-[10px] text-cyan-500/50">
@@ -703,613 +755,551 @@ export default function OptimizerPage() {
       </header>
 
       {/* ── İki-sütun layout ─────────────────────────────────── */}
-      <div className="flex flex-col lg:flex-row h-[calc(100vh-41px)] print:block print:h-auto">
+      <div className="flex flex-col lg:flex-row lg:h-[calc(100vh-41px)] pb-16 lg:pb-0 print:block print:h-auto">
 
         {/* ══ Sol Panel ═══════════════════════════════════════════ */}
-        <div className="w-full lg:w-[340px] overflow-y-auto border-r border-cyan-500/10 bg-black/40 panel-scroll print:hidden">
+        <div className="w-full lg:w-[430px] xl:w-[460px] overflow-visible lg:overflow-y-auto border-r border-cyan-500/10 bg-black/40 panel-scroll print:hidden">
           <div className="p-4 space-y-4">
 
-            {/* -- Uçuş Bilgileri -- */}
-            <div className="glass-card rounded-xl p-4 fade-in-up">
-              <h2 className="text-xs font-bold text-cyan-400 mb-3 flex items-center gap-2">
-                <Plane size={14} /> UÇUŞ BİLGİLERİ
-              </h2>
+            {/* Mobil sekme: form */}
+            <div className={mobileView === 'form' ? 'space-y-4' : 'hidden lg:block space-y-4'}>
 
-              {/* Kalkış */}
-              <div className="mb-3 relative">
-                <label className="text-[9px] text-gray-500 uppercase tracking-wider">Kalkış</label>
-                <div className="relative mt-1">
-                  <Search size={12} className="absolute left-2.5 top-2.5 text-gray-500" />
-                  <input
-                    value={originQuery}
-                    onChange={e => { setOriginQuery(e.target.value); handleSearch(e.target.value, 'origin'); }}
-                    placeholder="KJFK, London, Istanbul..."
-                    className="w-full bg-black/60 border border-cyan-500/20 rounded-lg pl-8 pr-3 py-2 text-xs text-white placeholder-gray-600 focus:border-cyan-500/50 focus:outline-none transition-colors"
-                  />
-                </div>
-                {originResults.length > 0 && (
-                  <div className="absolute z-50 mt-1 w-full bg-gray-900 border border-cyan-500/30 rounded-lg overflow-y-auto max-h-48 shadow-xl custom-scrollbar">
-                    {originResults.map(ap => (
-                      <button key={ap.icao} onClick={() => selectAirport(ap, 'origin')}
-                        className="w-full text-left px-3 py-2 text-xs hover:bg-cyan-500/10 border-b border-gray-800 last:border-0 transition-colors">
-                        <span className="text-cyan-400 font-bold">{ap.icao}</span>
-                        {ap.iata && <span className="text-gray-500 ml-1">({ap.iata})</span>}
-                        <span className="text-gray-400 ml-2">{ap.name}</span>
-                      </button>
-                    ))}
+              {/* -- Uçuş Bilgileri -- */}
+              <div className="glass-card rounded-xl p-4 fade-in-up">
+                <h2 className="text-xs font-bold text-cyan-400 mb-3 flex items-center gap-2">
+                  <Plane size={14} /> UÇUŞ BİLGİLERİ
+                </h2>
+
+                {/* Kalkış */}
+                <div className="mb-3 relative">
+                  <label className="text-[9px] text-gray-500 uppercase tracking-wider">Kalkış</label>
+                  <div className="relative mt-1">
+                    <Search size={12} className="absolute left-2.5 top-2.5 text-gray-500" />
+                    <input
+                      value={originQuery}
+                      onChange={e => { setOriginQuery(e.target.value); handleSearch(e.target.value, 'origin'); }}
+                      placeholder="KJFK, London, Istanbul..."
+                      className="w-full bg-black/60 border border-cyan-500/20 rounded-lg pl-8 pr-3 py-2 text-xs text-white placeholder-gray-600 focus:border-cyan-500/50 focus:outline-none transition-colors"
+                    />
                   </div>
-                )}
-              </div>
-
-              {/* Varış */}
-              <div className="mb-3 relative">
-                <label className="text-[9px] text-gray-500 uppercase tracking-wider">Varış</label>
-                <div className="relative mt-1">
-                  <Search size={12} className="absolute left-2.5 top-2.5 text-gray-500" />
-                  <input
-                    value={destQuery}
-                    onChange={e => { setDestQuery(e.target.value); handleSearch(e.target.value, 'dest'); }}
-                    placeholder="EGLL, Tokyo, Antalya..."
-                    className="w-full bg-black/60 border border-cyan-500/20 rounded-lg pl-8 pr-3 py-2 text-xs text-white placeholder-gray-600 focus:border-cyan-500/50 focus:outline-none transition-colors"
-                  />
-                </div>
-                {destResults.length > 0 && (
-                  <div className="absolute z-50 mt-1 w-full bg-gray-900 border border-cyan-500/30 rounded-lg overflow-y-auto max-h-48 shadow-xl custom-scrollbar">
-                    {destResults.map(ap => (
-                      <button key={ap.icao} onClick={() => selectAirport(ap, 'dest')}
-                        className="w-full text-left px-3 py-2 text-xs hover:bg-cyan-500/10 border-b border-gray-800 last:border-0 transition-colors">
-                        <span className="text-cyan-400 font-bold">{ap.icao}</span>
-                        {ap.iata && <span className="text-gray-500 ml-1">({ap.iata})</span>}
-                        <span className="text-gray-400 ml-2">{ap.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Uçak Tipi */}
-              <div className="mb-3">
-                <label className="text-[9px] text-gray-500 uppercase tracking-wider">Uçak Tipi</label>
-                <select
-                  value={aircraftType}
-                  onChange={e => setAircraftType(e.target.value)}
-                  className="w-full mt-1 bg-black/60 border border-cyan-500/20 rounded-lg px-3 py-2 text-xs text-cyan-400 focus:border-cyan-500/50 focus:outline-none appearance-none cursor-pointer"
-                >
-                  {aircraftOptions.map(opt => (
-                    <option key={opt.code} value={opt.code}>{opt.code} — {opt.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Cost Index */}
-              <div className="mb-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-[9px] text-gray-500 uppercase tracking-wider flex items-center gap-1">
-                    <Gauge size={10} /> COST INDEX
-                  </label>
-                  <span className="text-[10px] text-cyan-300 font-bold tabular-nums">{costIndex}</span>
-                </div>
-                <input
-                  type="range" min="0" max="200" step="5" value={costIndex}
-                  onChange={e => setCostIndex(Number(e.target.value))}
-                  className="w-full mt-1.5 h-1.5 bg-gray-800 rounded-full appearance-none cursor-pointer accent-cyan-500"
-                />
-                <div className="flex justify-between text-[8px] text-gray-600 mt-0.5">
-                  <span>LRC · ekonomik</span>
-                  <span>ECON</span>
-                  <span>HSC · hızlı</span>
-                </div>
-                <p className="text-[8px] text-gray-600 leading-snug mt-1">
-                  Havayollarının hız–yakıt takası. Düşük CI az yakıt/uçak yavaş,
-                  yüksek CI hızlı/çok yakıt.
-                </p>
-              </div>
-
-              {/* Kalkış zamanı */}
-              <div className="mb-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-[9px] text-gray-500 uppercase tracking-wider flex items-center gap-1">
-                    <Clock size={10} /> KALKIŞ ZAMANI (GFS TAHMİNİ)
-                  </label>
-                  {departureInput && (
-                    <button
-                      onClick={() => setDepartureInput('')}
-                      className="text-[8px] text-gray-500 hover:text-cyan-400"
-                    >
-                      SIFIRLA
-                    </button>
+                  {originResults.length > 0 && (
+                    <div className="absolute z-50 mt-1 w-full bg-gray-900 border border-cyan-500/30 rounded-lg overflow-y-auto max-h-48 shadow-xl custom-scrollbar">
+                      {originResults.map(ap => (
+                        <button key={ap.icao} onClick={() => selectAirport(ap, 'origin')}
+                          className="w-full text-left px-3 py-2 text-xs hover:bg-cyan-500/10 border-b border-gray-800 last:border-0 transition-colors">
+                          <span className="text-cyan-400 font-bold">{ap.icao}</span>
+                          {ap.iata && <span className="text-gray-500 ml-1">({ap.iata})</span>}
+                          <span className="text-gray-400 ml-2">{ap.name}</span>
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
-                <input
-                  type="datetime-local"
-                  value={departureInput}
-                  onChange={e => setDepartureInput(e.target.value)}
-                  className="w-full mt-1 bg-black/60 border border-cyan-500/20 rounded-lg px-3 py-2 text-xs text-cyan-300 focus:border-cyan-500/50 focus:outline-none [color-scheme:dark]"
-                />
-                <div className="flex gap-1 mt-1.5">
-                  {[
-                    { label: 'ŞİMDİ', hours: 0 },
-                    { label: '+6s', hours: 6 },
-                    { label: '+12s', hours: 12 },
-                    { label: '+24s', hours: 24 },
-                  ].map(opt => (
-                    <button
-                      key={opt.label}
-                      onClick={() => {
-                        if (opt.hours === 0) {
-                          setDepartureInput('');
-                        } else {
-                          const target = new Date(Date.now() + opt.hours * 3600_000);
-                          setDepartureInput(isoToLocalInput(target.toISOString()));
-                        }
-                      }}
-                      className="flex-1 py-1 rounded border border-gray-800 text-[8px] text-gray-500 hover:text-cyan-400 hover:border-cyan-500/30 transition-colors"
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+
+                {/* Varış */}
+                <div className="mb-3 relative">
+                  <label className="text-[9px] text-gray-500 uppercase tracking-wider">Varış</label>
+                  <div className="relative mt-1">
+                    <Search size={12} className="absolute left-2.5 top-2.5 text-gray-500" />
+                    <input
+                      value={destQuery}
+                      onChange={e => { setDestQuery(e.target.value); handleSearch(e.target.value, 'dest'); }}
+                      placeholder="EGLL, Tokyo, Antalya..."
+                      className="w-full bg-black/60 border border-cyan-500/20 rounded-lg pl-8 pr-3 py-2 text-xs text-white placeholder-gray-600 focus:border-cyan-500/50 focus:outline-none transition-colors"
+                    />
+                  </div>
+                  {destResults.length > 0 && (
+                    <div className="absolute z-50 mt-1 w-full bg-gray-900 border border-cyan-500/30 rounded-lg overflow-y-auto max-h-48 shadow-xl custom-scrollbar">
+                      {destResults.map(ap => (
+                        <button key={ap.icao} onClick={() => selectAirport(ap, 'dest')}
+                          className="w-full text-left px-3 py-2 text-xs hover:bg-cyan-500/10 border-b border-gray-800 last:border-0 transition-colors">
+                          <span className="text-cyan-400 font-bold">{ap.icao}</span>
+                          {ap.iata && <span className="text-gray-500 ml-1">({ap.iata})</span>}
+                          <span className="text-gray-400 ml-2">{ap.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                {result?.departure_time?.note && (
-                  <p className="mt-1 text-[8px] text-amber-400/80 leading-snug">
-                    {result.departure_time.note}
-                  </p>
-                )}
-              </div>
 
-              {/* Kısıtlı hava sahası */}
-              <label className="flex items-center gap-2 text-[9px] text-gray-500 mb-3 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={avoidAirspace}
-                  onChange={e => setAvoidAirspace(e.target.checked)}
-                  className="accent-cyan-500"
-                />
-                Yasak/sınırlı hava sahalarından kaçın
-              </label>
-
-              {/* Optimize butonu */}
-              <button
-                onClick={() => handleOptimize()}
-                disabled={loading || !selectedOrigin || !selectedDest}
-                className="w-full mt-1 px-4 py-2.5 bg-cyan-500/10 text-cyan-400 border border-cyan-500/50 rounded-lg text-xs hover:bg-cyan-500/20 hover:shadow-[0_0_20px_rgba(0,212,255,0.15)] transition-all glow-primary disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 active:scale-[0.98]"
-              >
-                {loading ? <Loader2 size={14} className="animate-spin" /> : <Plane size={14} />}
-                {loading ? 'OPTİMİZE EDİLİYOR...' : '✈ ROTAYI OPTİMİZE ET'}
-              </button>
-              {error && <p className="text-red-400 text-[10px] mt-2">{error}</p>}
-
-              {/* Paylaşım */}
-              {result && (
-                <div className="mt-2 grid grid-cols-3 gap-1">
-                  <button
-                    onClick={handleShare}
-                    className="py-1.5 rounded-md border border-gray-800 text-[8px] text-gray-400 hover:text-cyan-400 hover:border-cyan-500/30 transition-colors flex items-center justify-center gap-1"
+                {/* Uçak Tipi */}
+                <div className="mb-3">
+                  <label className="text-[9px] text-gray-500 uppercase tracking-wider">Uçak Tipi</label>
+                  <select
+                    value={aircraftType}
+                    onChange={e => setAircraftType(e.target.value)}
+                    className="w-full mt-1 bg-black/60 border border-cyan-500/20 rounded-lg px-3 py-2 text-xs text-cyan-400 focus:border-cyan-500/50 focus:outline-none appearance-none cursor-pointer"
                   >
-                    {shareState === 'copied' ? <Check size={9} /> : <Share2 size={9} />}
-                    {shareState === 'copied' ? 'KOPYALANDI' : shareState === 'failed' ? 'HATA' : 'PAYLAŞ'}
-                  </button>
-                  <button
-                    onClick={handleDownloadJson}
-                    className="py-1.5 rounded-md border border-gray-800 text-[8px] text-gray-400 hover:text-cyan-400 hover:border-cyan-500/30 transition-colors flex items-center justify-center gap-1"
-                  >
-                    <Download size={9} /> JSON
-                  </button>
-                  <button
-                    onClick={handlePrint}
-                    className="py-1.5 rounded-md border border-gray-800 text-[8px] text-gray-400 hover:text-cyan-400 hover:border-cyan-500/30 transition-colors flex items-center justify-center gap-1"
-                  >
-                    <Printer size={9} /> RAPOR
-                  </button>
+                    {aircraftOptions.map(opt => (
+                      <option key={opt.code} value={opt.code}>{opt.code} — {opt.name}</option>
+                    ))}
+                  </select>
                 </div>
-              )}
-            </div>
 
-            {/* -- Optimizasyon Ağırlıkları -- */}
-            <div className="glass-card rounded-xl p-4 fade-in-up" style={{ animationDelay: '0.1s' }}>
-              <h2 className="text-xs font-bold text-cyan-400 mb-3 flex items-center gap-2">
-                <BarChart3 size={14} /> OPTİMİZASYON ÖNCELİKLERİ
-              </h2>
-              {([
-                { key: 'fuel' as const, label: 'Yakıt', color: 'bg-emerald-500' },
-                { key: 'time' as const, label: 'Süre',  color: 'bg-blue-500'    },
-                { key: 'co2'  as const, label: 'CO₂',   color: 'bg-amber-500'   },
-              ]).map(item => (
-                <div key={item.key} className="mb-2">
-                  <div className="flex justify-between text-[10px] text-gray-400 mb-1">
-                    <span>{item.label}</span><span>%{weights[item.key]}</span>
+                {/* Cost Index */}
+                <div className="mb-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[9px] text-gray-500 uppercase tracking-wider flex items-center gap-1">
+                      <Gauge size={10} /> COST INDEX
+                    </label>
+                    <span className="text-[10px] text-cyan-300 font-bold tabular-nums">{costIndex}</span>
                   </div>
                   <input
-                    type="range" min="0" max="100" value={weights[item.key]}
-                    onChange={e => setWeights(prev => ({ ...prev, [item.key]: +e.target.value }))}
-                    className="w-full h-1.5 bg-gray-800 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                    type="range" min="0" max="200" step="5" value={costIndex}
+                    onChange={e => setCostIndex(Number(e.target.value))}
+                    className="w-full mt-1.5 h-1.5 bg-gray-800 rounded-full appearance-none cursor-pointer accent-cyan-500"
                   />
+                  <div className="flex justify-between text-[8px] text-gray-600 mt-0.5">
+                    <span>LRC · ekonomik</span>
+                    <span>ECON</span>
+                    <span>HSC · hızlı</span>
+                  </div>
+                  <p className="text-[8px] text-gray-600 leading-snug mt-1">
+                    Havayollarının hız–yakıt takası. Düşük CI az yakıt/uçak yavaş,
+                    yüksek CI hızlı/çok yakıt.
+                  </p>
                 </div>
-              ))}
-              <p className="mt-2 pt-2 border-t border-gray-800 text-[9px] leading-snug text-gray-600">
-                Ağırlıklar mutlak maliyete uygulanır: yakıt
-                {result?.comparison_basis?.fuel_price_usd_per_kg
-                  ? ` ${result.comparison_basis.fuel_price_usd_per_kg} USD/kg`
-                  : ' 0.80 USD/kg'},
-                süre
-                {result?.comparison_basis?.time_cost_usd_per_min
-                  ? ` ${result.comparison_basis.time_cost_usd_per_min} USD/dk`
-                  : ' 25 USD/dk'},
-                CO₂ 0.08 USD/kg. Cost index hızı, ağırlıklar da rota/irtifayı seçer.
-              </p>
-            </div>
 
-            {/* -- Canlı Trafik Toggle -- */}
-            <div className="glass-card rounded-xl p-4 fade-in-up" style={{ animationDelay: '0.15s' }}>
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-bold text-cyan-400 flex items-center gap-2">
-                  <Radio size={14} className={showTraffic ? 'text-amber-400' : ''} />
-                  CANLI TRAFİK
-                </h2>
-                <button
-                  onClick={() => setShowTraffic(!showTraffic)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold transition-all ${
-                    showTraffic
-                      ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40 shadow-[0_0_10px_rgba(245,158,11,0.15)]'
-                      : 'bg-gray-800/50 text-gray-500 border border-gray-700 hover:border-gray-600'
-                  }`}
-                >
-                  {showTraffic ? <Eye size={10} /> : <EyeOff size={10} />}
-                  {showTraffic ? 'AKTİF' : 'KAPALI'}
-                </button>
-              </div>
-              {showTraffic && (
-                <>
-                  <div className="mt-2 grid grid-cols-2 gap-1 p-1 rounded-lg bg-black/40 border border-gray-800">
-                    {([
-                      { key: 'route' as const, label: 'ROTA SAHASI' },
-                      { key: 'world' as const, label: 'TÜM DÜNYA' },
-                    ]).map(opt => (
+                {/* Kalkış zamanı */}
+                <div className="mb-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[9px] text-gray-500 uppercase tracking-wider flex items-center gap-1">
+                      <Clock size={10} /> KALKIŞ ZAMANI (GFS TAHMİNİ)
+                    </label>
+                    {departureInput && (
                       <button
-                        key={opt.key}
-                        onClick={() => setTrafficMode(opt.key)}
-                        className={`py-1 rounded-md text-[9px] font-bold tracking-wide transition-colors ${
-                          trafficMode === opt.key
-                            ? 'bg-amber-500/20 text-amber-400'
-                            : 'text-gray-500 hover:text-gray-400'
-                        }`}
+                        onClick={() => setDepartureInput('')}
+                        className="text-[8px] text-gray-500 hover:text-cyan-400"
+                      >
+                        SIFIRLA
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="datetime-local"
+                    value={departureInput}
+                    onChange={e => setDepartureInput(e.target.value)}
+                    className="w-full mt-1 bg-black/60 border border-cyan-500/20 rounded-lg px-3 py-2 text-xs text-cyan-300 focus:border-cyan-500/50 focus:outline-none [color-scheme:dark]"
+                  />
+                  <div className="flex gap-1 mt-1.5">
+                    {[
+                      { label: 'ŞİMDİ', hours: 0 },
+                      { label: '+6s', hours: 6 },
+                      { label: '+12s', hours: 12 },
+                      { label: '+24s', hours: 24 },
+                    ].map(opt => (
+                      <button
+                        key={opt.label}
+                        onClick={() => {
+                          if (opt.hours === 0) {
+                            setDepartureInput('');
+                          } else {
+                            const target = new Date(Date.now() + opt.hours * 3600_000);
+                            setDepartureInput(isoToLocalInput(target.toISOString()));
+                          }
+                        }}
+                        className="flex-1 py-1 rounded border border-gray-800 text-[8px] text-gray-500 hover:text-cyan-400 hover:border-cyan-500/30 transition-colors"
                       >
                         {opt.label}
                       </button>
                     ))}
                   </div>
-
-                  <div className="mt-2 flex items-center gap-2 text-[10px] text-gray-400">
-                    {trafficLoading && <Loader2 size={10} className="animate-spin text-amber-400" />}
-                    <span className="text-amber-400 font-bold">{trafficCount}</span>
-                    {trafficMode === 'route' ? 'uçak rotada (150 NM)' : 'uçak dünya geneli'}
-                    <span className="ml-auto text-gray-600">60sn</span>
-                  </div>
-
-                  {liveFlights.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-x-2.5 gap-y-1">
-                      {Object.entries(classCounts)
-                        .sort((a, b) => b[1] - a[1])
-                        .slice(0, 6)
-                        .map(([cls, count]) => (
-                          <span
-                            key={cls}
-                            className="text-[8px] flex items-center gap-1 text-gray-500"
-                          >
-                            <span dangerouslySetInnerHTML={{ __html: aircraftLegendSvg(cls, 11) }} />
-                            {AIRCRAFT_CLASS_LABELS[cls] ?? cls}
-                            <span className="tabular-nums" style={{ color: AIRCRAFT_CLASS_COLORS[cls] }}>
-                              {count}
-                            </span>
-                          </span>
-                        ))}
-                    </div>
-                  )}
-
-                  {liveFlights.length > 900 && (
-                    <p className="mt-1 text-[8px] text-gray-600 leading-snug">
-                      Yoğun trafikte (900+ uçak) performans için nokta gösterimi
-                      kullanılıyor. Rota modunda ikonlar görünür.
+                  {result?.departure_time?.note && (
+                    <p className="mt-1 text-[8px] text-amber-400/80 leading-snug">
+                      {result.departure_time.note}
                     </p>
                   )}
-
-                  {trafficMode === 'route' && (!selectedOrigin || !selectedDest) && (
-                    <p className="mt-1 text-[9px] text-gray-500 leading-snug">
-                      Rota hava sahası için kalkış ve varış seçilmeli.
-                    </p>
-                  )}
-                  {trafficError && (
-                    <p className="mt-1 text-[9px] text-red-400/80 leading-snug">{trafficError}</p>
-                  )}
-                  <p className="mt-1 text-[8px] text-gray-600 leading-snug">
-                    Bir uçağa tıklayınca tip, operatör ve rota detayı açılır.
-                  </p>
-                </>
-              )}
-            </div>
-
-            {/* -- Hava Durumu -- */}
-            {result && (
-              <div className="fade-in-up space-y-2">
-                <WeatherCard data={result.weather?.origin ?? null} role="KALKIŞ" />
-                <WeatherCard data={result.weather?.destination ?? null} role="VARIŞ" />
-              </div>
-            )}
-
-            {/* -- Tasarruf Paneli -- */}
-            {savings && result && (
-              <div className="glass-card rounded-xl p-4 fade-in-up">
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-xs font-bold text-emerald-400 flex items-center gap-2">
-                    <Wind size={14} /> TASARRUF
-                  </h2>
-                  <span className="text-[9px] text-gray-500">
-                    {result.departure_time?.hours_ahead
-                      ? `+${result.departure_time.hours_ahead}s tahmini`
-                      : 'şimdi'}
-                  </span>
                 </div>
 
-                {/* Fiziksel uygulanabilirlik */}
-                {!result.feasibility.feasible && (
-                  <div className="mb-2 flex items-start gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 p-2">
-                    <AlertTriangle size={12} className="text-red-400 shrink-0 mt-0.5" />
-                    <p className="text-[9px] text-red-300/90 leading-snug">
-                      {result.feasibility.note}
-                    </p>
+                {/* Kısıtlı hava sahası */}
+                <label className="flex items-center gap-2 text-[9px] text-gray-500 mb-3 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={avoidAirspace}
+                    onChange={e => setAvoidAirspace(e.target.checked)}
+                    className="accent-cyan-500"
+                  />
+                  Yasak/sınırlı hava sahalarından kaçın
+                </label>
+
+                {/* Optimize butonu */}
+                <button
+                  onClick={() => handleOptimize()}
+                  disabled={loading || !selectedOrigin || !selectedDest}
+                  className="w-full mt-1 px-4 py-2.5 bg-cyan-500/10 text-cyan-400 border border-cyan-500/50 rounded-lg text-xs hover:bg-cyan-500/20 hover:shadow-[0_0_20px_rgba(0,212,255,0.15)] transition-all glow-primary disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 active:scale-[0.98]"
+                >
+                  {loading ? <Loader2 size={14} className="animate-spin" /> : <Plane size={14} />}
+                  {loading ? 'OPTİMİZE EDİLİYOR...' : '✈ ROTAYI OPTİMİZE ET'}
+                </button>
+                {error && <p className="text-red-400 text-[10px] mt-2">{error}</p>}
+
+                {/* Paylaşım */}
+                {result && (
+                  <div className="mt-2 grid grid-cols-3 gap-1">
+                    <button
+                      onClick={handleShare}
+                      className="py-1.5 rounded-md border border-gray-800 text-[8px] text-gray-400 hover:text-cyan-400 hover:border-cyan-500/30 transition-colors flex items-center justify-center gap-1"
+                    >
+                      {shareState === 'copied' ? <Check size={9} /> : <Share2 size={9} />}
+                      {shareState === 'copied' ? 'KOPYALANDI' : shareState === 'failed' ? 'HATA' : 'PAYLAŞ'}
+                    </button>
+                    <button
+                      onClick={handleDownloadJson}
+                      className="py-1.5 rounded-md border border-gray-800 text-[8px] text-gray-400 hover:text-cyan-400 hover:border-cyan-500/30 transition-colors flex items-center justify-center gap-1"
+                    >
+                      <Download size={9} /> JSON
+                    </button>
+                    <button
+                      onClick={handlePrint}
+                      className="py-1.5 rounded-md border border-gray-800 text-[8px] text-gray-400 hover:text-cyan-400 hover:border-cyan-500/30 transition-colors flex items-center justify-center gap-1"
+                    >
+                      <Printer size={9} /> RAPOR
+                    </button>
                   </div>
                 )}
+              </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-2 text-center">
-                    <div className="text-emerald-400 text-lg font-bold tabular-nums">{fmt(savings.fuel_saved_kg)}</div>
-                    <div className="text-gray-500 text-[8px]">KG YAKIT</div>
-                  </div>
-                  <div className="bg-blue-500/10 border border-blue-500/30 rounded-lg p-2 text-center">
-                    <div className="text-blue-400 text-lg font-bold tabular-nums">{fmt(savings.time_saved_min, 1)}</div>
-                    <div className="text-gray-500 text-[8px]">DK SÜRE</div>
-                  </div>
-                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-2 text-center">
-                    <div className="text-amber-400 text-lg font-bold tabular-nums">{fmt(savings.co2_saved_kg)}</div>
-                    <div className="text-gray-500 text-[8px]">KG CO₂</div>
-                  </div>
-                  <div className="bg-purple-500/10 border border-purple-500/30 rounded-lg p-2 text-center">
-                    <div className="text-purple-400 text-lg font-bold tabular-nums">${fmt(savings.cost_saved_usd)}</div>
-                    <div className="text-gray-500 text-[8px]">MALİYET</div>
-                  </div>
-                </div>
-
-                <div className="mt-2 flex items-center justify-between rounded-lg bg-black/30 border border-gray-800 px-2 py-1.5">
-                  <span className="text-[9px] text-gray-500">AĞIRLIKLI MALİYET</span>
-                  <span className="text-[10px] text-cyan-300 font-bold tabular-nums">
-                    ${fmt(savings.score_standard_usd)} → ${fmt(savings.score_optimized_usd)}
-                    <span className="text-emerald-400 ml-1">
-                      (%{fmt(savings.score_saved_percent, 2)})
-                    </span>
-                  </span>
-                </div>
-
-                {/* Rota karşılaştırma */}
-                <div className="mt-3 space-y-1.5">
-                  <RouteRow
-                    color="bg-red-500"
-                    label="Standart"
-                    distance={stdRoute?.total_distance_nm}
-                    fuel={stdRoute?.estimated_fuel_kg}
-                    time={stdRoute?.estimated_time_min}
-                    level={stdRoute?.cruise_altitude_ft}
-                  />
-                  <RouteRow
-                    color="bg-cyan-400"
-                    label="Optimize"
-                    distance={optRoute?.total_distance_nm}
-                    fuel={optRoute?.estimated_fuel_kg}
-                    time={optRoute?.estimated_time_min}
-                    level={optRoute?.cruise_altitude_ft}
-                  />
-                  {!result.has_measurable_savings ? (
-                    <div className="text-[10px] text-gray-400 mt-1 leading-relaxed">
-                      Bu rota için ölçülebilir fark yok — en kısa yol zaten
-                      maliyet-optimal.
+              {/* -- Optimizasyon Ağırlıkları -- */}
+              <div className="glass-card rounded-xl p-4 fade-in-up" style={{ animationDelay: '0.1s' }}>
+                <h2 className="text-xs font-bold text-cyan-400 mb-3 flex items-center gap-2">
+                  <BarChart3 size={14} /> OPTİMİZASYON ÖNCELİKLERİ
+                </h2>
+                {([
+                  { key: 'fuel' as const, label: 'Yakıt', color: 'bg-emerald-500' },
+                  { key: 'time' as const, label: 'Süre', color: 'bg-blue-500' },
+                  { key: 'co2' as const, label: 'CO₂', color: 'bg-amber-500' },
+                ]).map(item => (
+                  <div key={item.key} className="mb-2">
+                    <div className="flex justify-between text-[10px] text-gray-400 mb-1">
+                      <span>{item.label}</span><span>%{weights[item.key]}</span>
                     </div>
-                  ) : (
-                    <div className={`text-[10px] font-bold mt-1 ${
-                      savings.fuel_saved_kg >= 0 ? 'text-cyan-400' : 'text-red-400'
-                    }`}>
-                      {savings.fuel_saved_kg >= 0 ? '▲' : '▼'} %
-                      {Math.abs(savings.fuel_saved_percent).toFixed(2)} yakıt
-                      {savings.fuel_saved_kg >= 0 ? ' tasarrufu' : ' artışı'}
-                      {savings.distance_delta_nm !== 0 && (
-                        <span className="text-gray-500 font-normal">
-                          {' '}(rota {Math.abs(savings.distance_delta_nm).toFixed(0)} NM{' '}
-                          {savings.distance_delta_nm > 0 ? 'daha uzun' : 'daha kısa'})
-                        </span>
+                    <input
+                      type="range" min="0" max="100" value={weights[item.key]}
+                      onChange={e => setWeights(prev => ({ ...prev, [item.key]: +e.target.value }))}
+                      className="w-full h-1.5 bg-gray-800 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                    />
+                  </div>
+                ))}
+                <p className="mt-2 pt-2 border-t border-gray-800 text-[9px] leading-snug text-gray-600">
+                  Ağırlıklar mutlak maliyete uygulanır: yakıt
+                  {result?.comparison_basis?.fuel_price_usd_per_kg
+                    ? ` ${result.comparison_basis.fuel_price_usd_per_kg} USD/kg`
+                    : ' 0.80 USD/kg'},
+                  süre
+                  {result?.comparison_basis?.time_cost_usd_per_min
+                    ? ` ${result.comparison_basis.time_cost_usd_per_min} USD/dk`
+                    : ' 25 USD/dk'},
+                  CO₂ 0.08 USD/kg. Cost index hızı, ağırlıklar da rota/irtifayı seçer.
+                </p>
+              </div>
+
+            </div>{/* /mobil form */}
+
+            {/* Mobil sekme: sonuçlar */}
+            <div ref={resultsRef} className={mobileView === 'results' ? 'space-y-4 scroll-mt-3' : 'hidden lg:block space-y-4 scroll-mt-3'}>
+
+              {/* -- Rota Karşılaştırma: fizik + ML + gerçek uçuş -- */}
+              {result && (
+                <ComparisonPanel
+                  result={result}
+                  validation={validation}
+                  validationLoading={validationLoading}
+                  validationError={validationError}
+                  onRefresh={handleValidate}
+                  historyHours={openskyHistoryHours}
+                  openskyConfigured={config?.opensky?.credentials_configured ?? false}
+                />
+              )}
+
+              {/* -- Hava Durumu -- */}
+              {result && (
+                <div className="fade-in-up space-y-2">
+                  <WeatherCard data={result.weather?.origin ?? null} role="KALKIŞ" />
+                  <WeatherCard data={result.weather?.destination ?? null} role="VARIŞ" />
+                </div>
+              )}
+
+              {/* -- Canlı Trafik -- */}
+              <div className="glass-card rounded-xl p-4 fade-in-up" style={{ animationDelay: '0.15s' }}>
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-bold text-cyan-400 flex items-center gap-2">
+                    <Radio size={14} className={showTraffic ? 'text-amber-400' : ''} />
+                    CANLI TRAFİK
+                  </h2>
+                  <button
+                    onClick={() => setShowTraffic(!showTraffic)}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold transition-all ${showTraffic
+                      ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
+                      : 'bg-gray-800/50 text-gray-500 border border-gray-700 hover:border-gray-600'
+                      }`}
+                  >
+                    {showTraffic ? <Eye size={10} /> : <EyeOff size={10} />}
+                    {showTraffic ? 'AKTİF' : 'KAPALI'}
+                  </button>
+                </div>
+                {showTraffic && (
+                  <>
+                    <div className="mt-2 grid grid-cols-2 gap-1 p-1 rounded-lg bg-black/40 border border-gray-800">
+                      {([
+                        { key: 'route' as const, label: 'ROTA SAHASI' },
+                        { key: 'world' as const, label: 'TÜM DÜNYA' },
+                      ]).map(opt => (
+                        <button
+                          key={opt.key}
+                          onClick={() => setTrafficMode(opt.key)}
+                          className={`py-1 rounded-md text-[9px] font-bold tracking-wide transition-colors ${trafficMode === opt.key
+                            ? 'bg-amber-500/20 text-amber-400'
+                            : 'text-gray-500 hover:text-gray-400'
+                            }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="mt-2 flex items-center gap-2 text-[10px] text-gray-400">
+                      {trafficLoading && <Loader2 size={10} className="animate-spin text-amber-400" />}
+                      <span className="text-amber-400 font-bold">{trafficCount}</span>
+                      {trafficMode === 'route' ? 'uçak rotada (150 NM)' : 'uçak dünya geneli'}
+                      <span className="ml-auto text-gray-600">60sn</span>
+                    </div>
+
+                    {liveFlights.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-x-2.5 gap-y-1">
+                        {Object.entries(classCounts)
+                          .sort((a, b) => b[1] - a[1])
+                          .slice(0, 6)
+                          .map(([cls, count]) => (
+                            <span key={cls} className="text-[8px] flex items-center gap-1 text-gray-500">
+                              <span dangerouslySetInnerHTML={{ __html: aircraftLegendSvg(cls, 11) }} />
+                              {AIRCRAFT_CLASS_LABELS[cls] ?? cls}
+                              <span className="tabular-nums" style={{ color: AIRCRAFT_CLASS_COLORS[cls] }}>
+                                {count}
+                              </span>
+                            </span>
+                          ))}
+                      </div>
+                    )}
+
+                    {liveFlights.length > 900 && (
+                      <p className="mt-1 text-[8px] text-gray-600 leading-snug">
+                        Yoğun trafikte (900+ uçak) performans için nokta gösterimi kullanılıyor.
+                        Rota modunda ikonlar görünür.
+                      </p>
+                    )}
+
+                    {trafficMode === 'route' && (!selectedOrigin || !selectedDest) && (
+                      <p className="mt-1 text-[9px] text-gray-500 leading-snug">
+                        Rota hava sahası için kalkış ve varış seçilmeli.
+                      </p>
+                    )}
+                    {trafficError && (
+                      <p className="mt-1 text-[9px] text-red-400/80 leading-snug">{trafficError}</p>
+                    )}
+                    <p className="mt-1 text-[8px] text-gray-600 leading-snug">
+                      Bir uçağa tıklayınca tip, operatör ve rota detayı açılır.
+                    </p>
+                  </>
+                )}
+              </div>
+
+              {/* -- Uçuş Profili / teknik detaylar -- */}
+              {result && (
+                <div className="glass-card rounded-xl p-4 fade-in-up">
+                  <div className="flex items-center justify-between mb-3">
+                    <h2 className="text-xs font-bold text-cyan-400 flex items-center gap-2">
+                      <Plane size={14} /> UÇUŞ PROFİLİ
+                    </h2>
+                    <span className="text-[9px] text-gray-500">
+                      {result.departure_time?.hours_ahead
+                        ? `+${result.departure_time.hours_ahead}s tahmini`
+                        : 'şimdi'}
+                    </span>
+                  </div>
+
+                  {/* Fiziksel uygulanabilirlik */}
+                  {!result.feasibility.feasible && (
+                    <div className="mb-2 flex items-start gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 p-2">
+                      <AlertTriangle size={12} className="text-red-400 shrink-0 mt-0.5" />
+                      <p className="text-[9px] text-red-300/90 leading-snug">
+                        {result.feasibility.note}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Uçuş profili */}
+                  {optRoute && (
+                    <div className="mt-3 pt-3 border-t border-gray-800 space-y-2">
+                      <div className="grid grid-cols-3 gap-1.5 text-center">
+                        <MiniInfo label="CRUISE" value={optRoute.cruise_altitude_ft ? `FL${Math.round(optRoute.cruise_altitude_ft / 100)}` : '—'} />
+                        <MiniInfo label="MACH" value={optRoute.mach?.toFixed(3) ?? '—'} />
+                        <MiniInfo label="TAS" value={optRoute.tas_kts ? `${optRoute.tas_kts} kt` : '—'} />
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <MiniInfo label="KALKIŞ KÜTLESİ" value={`${fmt(optRoute.takeoff_mass_kg)} kg`} />
+                        <MiniInfo label="İNİŞ KÜTLESİ" value={`${fmt(optRoute.landing_mass_kg)} kg`} />
+                      </div>
+                      <div>
+                        <div className="text-[8px] text-gray-500 mb-1">YAKIT FAZ DAĞILIMI</div>
+                        <PhaseBar phases={optRoute.phases} />
+                      </div>
+                      <div className="text-[8px] text-gray-600 leading-snug">
+                        Tırmanma {fmtClock(optRoute.phases.climb.time_min)} · cruise{' '}
+                        {fmtClock(optRoute.phases.cruise.time_min)} · alçalma{' '}
+                        {fmtClock(optRoute.phases.descent.time_min)}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* İrtifa katmanları */}
+                  {result.levels?.length > 0 && (
+                    <details className="mt-3 pt-3 border-t border-gray-800">
+                      <summary className="text-[9px] text-cyan-400/80 cursor-pointer hover:text-cyan-300 list-none flex items-center gap-1">
+                        <Layers size={10} /> İRTİFA KATMANI TARAMASI ▾
+                      </summary>
+                      <div className="mt-1.5 overflow-x-auto">
+                        <table className="w-full text-[8px]">
+                          <thead>
+                            <tr className="text-gray-600 border-b border-gray-800">
+                              <th className="text-left py-1 font-normal">KATMAN</th>
+                              <th className="text-right font-normal">YAKIT (kg)</th>
+                              <th className="text-right font-normal">SÜRE (dk)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {result.levels.map(lv => (
+                              <tr
+                                key={lv.level_mb}
+                                className={`border-b border-gray-900 ${lv.selected_optimized ? 'text-cyan-300' : 'text-gray-500'
+                                  }`}
+                              >
+                                <td className="py-1">
+                                  {lv.label}
+                                  {lv.selected_optimized && <span className="ml-1 text-cyan-500">●</span>}
+                                  {lv.selected_standard && !lv.selected_optimized && (
+                                    <span className="ml-1 text-red-400">○</span>
+                                  )}
+                                </td>
+                                <td className="text-right tabular-nums">
+                                  {fmt(lv.optimized_fuel_kg)}
+                                  <span className="text-gray-700"> / {fmt(lv.standard_fuel_kg)}</span>
+                                </td>
+                                <td className="text-right tabular-nums">
+                                  {fmt(lv.optimized_time_min)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        <p className="mt-1 text-[8px] text-gray-600 leading-snug">
+                          ● seçilen optimize katman · ○ seçilen standart katman.
+                          Her katman kendi rüzgârıyla değerlendirilir.
+                        </p>
+                      </div>
+                    </details>
+                  )}
+
+                  {/* Graf / performans */}
+                  {result.graph_stats && (
+                    <div className="mt-2 text-[8px] text-gray-600 tabular-nums">
+                      GRAF {fmt(result.graph_stats.nodes)} düğüm · {fmt(result.graph_stats.edges)} kenar
+                      {result.graph_stats.topology_ms != null && (
+                        <> · topoloji {result.graph_stats.topology_ms} ms</>
+                      )}
+                      {result.graph_stats.total_ms != null && (
+                        <> · uçtan uca {result.graph_stats.total_ms} ms</>
                       )}
                     </div>
                   )}
-                </div>
 
-                {/* Uçuş profili */}
-                {optRoute && (
-                  <div className="mt-3 pt-3 border-t border-gray-800 space-y-2">
-                    <div className="grid grid-cols-3 gap-1.5 text-center">
-                      <MiniInfo label="CRUISE" value={optRoute.cruise_altitude_ft ? `FL${Math.round(optRoute.cruise_altitude_ft / 100)}` : '—'} />
-                      <MiniInfo label="MACH" value={optRoute.mach?.toFixed(3) ?? '—'} />
-                      <MiniInfo label="TAS" value={optRoute.tas_kts ? `${optRoute.tas_kts} kt` : '—'} />
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <MiniInfo label="KALKIŞ KÜTLESİ" value={`${fmt(optRoute.takeoff_mass_kg)} kg`} />
-                      <MiniInfo label="İNİŞ KÜTLESİ" value={`${fmt(optRoute.landing_mass_kg)} kg`} />
-                    </div>
-                    <div>
-                      <div className="text-[8px] text-gray-500 mb-1">YAKIT FAZ DAĞILIMI</div>
-                      <PhaseBar phases={optRoute.phases} />
-                    </div>
-                    <div className="text-[8px] text-gray-600 leading-snug">
-                      Tırmanma {fmtClock(optRoute.phases.climb.time_min)} · cruise{' '}
-                      {fmtClock(optRoute.phases.cruise.time_min)} · alçalma{' '}
-                      {fmtClock(optRoute.phases.descent.time_min)}
-                    </div>
-                  </div>
-                )}
-
-                {/* İrtifa katmanları */}
-                {result.levels?.length > 0 && (
-                  <details className="mt-3 pt-3 border-t border-gray-800">
-                    <summary className="text-[9px] text-cyan-400/80 cursor-pointer hover:text-cyan-300 list-none flex items-center gap-1">
-                      <Layers size={10} /> İRTİFA KATMANI TARAMASI ▾
-                    </summary>
-                    <div className="mt-1.5 overflow-x-auto">
-                      <table className="w-full text-[8px]">
-                        <thead>
-                          <tr className="text-gray-600 border-b border-gray-800">
-                            <th className="text-left py-1 font-normal">KATMAN</th>
-                            <th className="text-right font-normal">YAKIT (kg)</th>
-                            <th className="text-right font-normal">SÜRE (dk)</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {result.levels.map(lv => (
-                            <tr
-                              key={lv.level_mb}
-                              className={`border-b border-gray-900 ${
-                                lv.selected_optimized ? 'text-cyan-300' : 'text-gray-500'
-                              }`}
-                            >
-                              <td className="py-1">
-                                {lv.label}
-                                {lv.selected_optimized && <span className="ml-1 text-cyan-500">●</span>}
-                                {lv.selected_standard && !lv.selected_optimized && (
-                                  <span className="ml-1 text-red-400">○</span>
-                                )}
-                              </td>
-                              <td className="text-right tabular-nums">
-                                {fmt(lv.optimized_fuel_kg)}
-                                <span className="text-gray-700"> / {fmt(lv.standard_fuel_kg)}</span>
-                              </td>
-                              <td className="text-right tabular-nums">
-                                {fmt(lv.optimized_time_min)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                      <p className="mt-1 text-[8px] text-gray-600 leading-snug">
-                        ● seçilen optimize katman · ○ seçilen standart katman.
-                        Her katman kendi rüzgârıyla değerlendirilir.
-                      </p>
-                    </div>
-                  </details>
-                )}
-
-                {/* Graf / performans */}
-                {result.graph_stats && (
-                  <div className="mt-2 text-[8px] text-gray-600 tabular-nums">
-                    GRAF {fmt(result.graph_stats.nodes)} düğüm · {fmt(result.graph_stats.edges)} kenar
-                    {result.graph_stats.topology_ms != null && (
-                      <> · topoloji {result.graph_stats.topology_ms} ms</>
-                    )}
-                    {result.graph_stats.total_ms != null && (
-                      <> · uçtan uca {result.graph_stats.total_ms} ms</>
-                    )}
-                  </div>
-                )}
-
-                {/* Hava sahası */}
-                <div className="mt-3 pt-3 border-t border-gray-800 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[9px] text-gray-500 flex items-center gap-1">
-                      <AlertTriangle size={10} className="text-amber-500/70" /> KISITLI HAVA SAHASI
-                    </span>
-                    <button
-                      onClick={() => setShowAirspaces(v => !v)}
-                      className={`text-[8px] px-1.5 py-0.5 rounded border transition-colors ${
-                        showAirspaces
+                  {/* Hava sahası */}
+                  <div className="mt-3 pt-3 border-t border-gray-800 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] text-gray-500 flex items-center gap-1">
+                        <AlertTriangle size={10} className="text-amber-500/70" /> KISITLI HAVA SAHASI
+                      </span>
+                      <button
+                        onClick={() => setShowAirspaces(v => !v)}
+                        className={`text-[8px] px-1.5 py-0.5 rounded border transition-colors ${showAirspaces
                           ? 'border-red-500/40 text-red-300 bg-red-500/10'
                           : 'border-gray-800 text-gray-500 hover:text-gray-300'
-                      }`}
-                    >
-                      {showAirspaces ? 'GİZLE' : 'HARİTADA GÖSTER'}
-                    </button>
-                  </div>
-                  <div className="text-[9px] text-gray-400 leading-snug">
-                    {result.airspace.avoidance === 'disabled'
-                      ? 'Uyarı: kaçınma rotayı tıkadı; kısıtsız graf kullanıldı.'
-                      : result.airspace.avoidance === 'active'
-                        ? `${result.airspace.blocked_edges} kenar hava sahası nedeniyle elendi.`
-                        : 'Kaçınma kapalı.'}
+                          }`}
+                      >
+                        {showAirspaces ? 'GİZLE' : 'HARİTADA GÖSTER'}
+                      </button>
+                    </div>
+                    <div className="text-[9px] text-gray-400 leading-snug">
+                      {result.airspace.avoidance === 'disabled'
+                        ? 'Uyarı: kaçınma rotayı tıkadı; kısıtsız graf kullanıldı.'
+                        : result.airspace.avoidance === 'active'
+                          ? `${result.airspace.blocked_edges} kenar hava sahası nedeniyle elendi.`
+                          : 'Kaçınma kapalı.'}
+                      {result.airspace.areas_on_route.length > 0 && (
+                        <span className="block mt-0.5 text-amber-400/80">
+                          Rota bölgesinde: {result.airspace.areas_on_route.map(a => a.id).join(', ')}
+                        </span>
+                      )}
+                    </div>
                     {result.airspace.areas_on_route.length > 0 && (
-                      <span className="block mt-0.5 text-amber-400/80">
-                        Rota bölgesinde: {result.airspace.areas_on_route.map(a => a.id).join(', ')}
-                      </span>
+                      <div className="space-y-0.5">
+                        {result.airspace.areas_on_route.slice(0, 4).map(area => (
+                          <div key={area.id} className="text-[8px] text-gray-500 truncate">
+                            <span className="text-amber-500/80">{area.id}</span> {area.name}
+                            <span className="text-gray-700"> ({area.floor}-{area.ceiling})</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {result.airspace.blocked_edges > 0 && result.airspace.areas_on_route.length === 0 && (
+                      <p className="text-[8px] text-gray-600 leading-snug">
+                        Saha verisi küçük bir gösterim setidir; gerçek kapsam için
+                        AIP/OpenAIP yüklenir.
+                      </p>
                     )}
                   </div>
-                  {result.airspace.areas_on_route.length > 0 && (
-                    <div className="space-y-0.5">
-                      {result.airspace.areas_on_route.slice(0, 4).map(area => (
-                        <div key={area.id} className="text-[8px] text-gray-500 truncate">
-                          <span className="text-amber-500/80">{area.id}</span> {area.name}
-                          <span className="text-gray-700"> ({area.floor}-{area.ceiling})</span>
-                        </div>
+
+                  {/* Yöntem notları */}
+                  <button
+                    onClick={() => setShowMethodNotes(v => !v)}
+                    className="mt-3 w-full flex items-center justify-between text-[8px] text-gray-500 hover:text-cyan-400 transition-colors"
+                  >
+                    <span>MODEL VARSAYIMLARI</span>
+                    <ChevronDown size={10} className={`transition-transform ${showMethodNotes ? 'rotate-180' : ''}`} />
+                  </button>
+                  {showMethodNotes && (
+                    <div className="mt-1 space-y-1 text-[8px] text-gray-500 leading-snug">
+                      {Object.entries(result.method_notes ?? config?.method_notes ?? {}).map(([key, value]) => (
+                        <p key={key}>
+                          <span className="text-cyan-500/70">{key}:</span> {value}
+                        </p>
+                      ))}
+                      <p className="text-gray-600">
+                        Ağırlıklar: yakıt %{Math.round((result.comparison_basis.weights.fuel ?? 0) * 100)},
+                        süre %{Math.round((result.comparison_basis.weights.time ?? 0) * 100)},
+                        CO₂ %{Math.round((result.comparison_basis.weights.co2 ?? 0) * 100)} ·
+                        CI {result.comparison_basis.cost_index} ·
+                        {' '}{result.wind_info.sample_points} rüzgâr örneği.
+                      </p>
+                      {result.warnings?.map(w => (
+                        <p key={w} className="text-amber-500/80">{w}</p>
                       ))}
                     </div>
                   )}
-                  {result.airspace.blocked_edges > 0 && result.airspace.areas_on_route.length === 0 && (
-                    <p className="text-[8px] text-gray-600 leading-snug">
-                      Saha verisi küçük bir gösterim setidir; gerçek kapsam için
-                      AIP/OpenAIP yüklenir.
-                    </p>
-                  )}
                 </div>
+              )}
 
-                {/* Yöntem notları */}
-                <button
-                  onClick={() => setShowMethodNotes(v => !v)}
-                  className="mt-3 w-full flex items-center justify-between text-[8px] text-gray-500 hover:text-cyan-400 transition-colors"
-                >
-                  <span>MODEL VARSAYIMLARI</span>
-                  <ChevronDown size={10} className={`transition-transform ${showMethodNotes ? 'rotate-180' : ''}`} />
-                </button>
-                {showMethodNotes && (
-                  <div className="mt-1 space-y-1 text-[8px] text-gray-500 leading-snug">
-                    {Object.entries(result.method_notes ?? config?.method_notes ?? {}).map(([key, value]) => (
-                      <p key={key}>
-                        <span className="text-cyan-500/70">{key}:</span> {value}
-                      </p>
-                    ))}
-                    <p className="text-gray-600">
-                      Ağırlıklar: yakıt %{Math.round((result.comparison_basis.weights.fuel ?? 0) * 100)},
-                      süre %{Math.round((result.comparison_basis.weights.time ?? 0) * 100)},
-                      CO₂ %{Math.round((result.comparison_basis.weights.co2 ?? 0) * 100)} ·
-                      CI {result.comparison_basis.cost_index} ·
-                      {' '}{result.wind_info.sample_points} rüzgâr örneği.
-                    </p>
-                    {result.warnings?.map(w => (
-                      <p key={w} className="text-amber-500/80">{w}</p>
-                    ))}
-                  </div>
-                )}
+
+
+              {/* -- Birikimli Tasarruf -- */}
+              <div className="fade-in-up" style={{ animationDelay: '0.2s' }}>
+                <StatsPanel latestSavings={latestSavings} refreshKey={statsRefreshKey} />
               </div>
-            )}
-
-            {/* -- Gerçek Uçuş Doğrulama -- */}
-            {result && (
-              <ValidationCard
-                result={validation}
-                loading={validationLoading}
-                error={validationError}
-                onRun={handleValidate}
-              />
-            )}
-
-            {/* -- Birikimli Tasarruf -- */}
-            <div className="fade-in-up" style={{ animationDelay: '0.2s' }}>
-              <StatsPanel latestSavings={latestSavings} refreshKey={statsRefreshKey} />
-            </div>
+            </div>{/* /mobil sonuçlar */}
           </div>
         </div>
 
         {/* ══ Harita ══════════════════════════════════════════════ */}
-        <div className="flex-1 relative print:hidden">
+        <div className={`${mobileView === 'map' ? 'block' : 'hidden'} lg:block flex-1 relative print:hidden h-[calc(100dvh-153px)] lg:h-auto`}>
           <MapContainer
             center={mapCenter}
             zoom={mapZoom}
@@ -1320,16 +1310,76 @@ export default function OptimizerPage() {
             worldCopyJump={true}
             preferCanvas={true}
           >
-            <MapUpdater center={mapCenter} zoom={mapZoom} bounds={mapBounds} />
-            <TileLayer
-              url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
-              attribution='Esri, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> katkıcıları'
-              maxZoom={16}
-            />
-            <TileLayer
-              url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
-              maxZoom={16}
-            />
+            <MapUpdater center={mapCenter} zoom={mapZoom} bounds={mapBounds} resizeKey={mobileView} />
+            {basemap === 'dark' && !darkFallback && (
+              <>
+                <TileLayer
+                  key="esri-dark-base"
+                  url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+                  attribution='Esri, HERE, Garmin, &copy; OpenStreetMap'
+                  maxNativeZoom={15}
+                  maxZoom={18}
+                  keepBuffer={6}
+                  updateWhenIdle={false}
+                  updateWhenZooming={false}
+                  eventHandlers={{
+                    tileerror: () => {
+                      tileErrCountRef.current += 1;
+                      if (tileErrCountRef.current >= 4) {
+                        setDarkFallback(true);
+                      }
+                    },
+                  }}
+                />
+                <TileLayer
+                  key="esri-dark-ref"
+                  url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+                  maxNativeZoom={15}
+                  maxZoom={18}
+                  keepBuffer={4}
+                  updateWhenIdle={false}
+                  updateWhenZooming={false}
+                  opacity={0.85}
+                />
+              </>
+            )}
+            {basemap === 'dark' && darkFallback && (
+              <TileLayer
+                key="osm-dark-fallback"
+                url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+                className="osm-dark-tiles"
+                attribution='&copy; OpenStreetMap contributors'
+                maxNativeZoom={19}
+                maxZoom={19}
+                keepBuffer={4}
+                updateWhenIdle={false}
+                updateWhenZooming={false}
+              />
+            )}
+            {basemap === 'satellite' && (
+              <TileLayer
+                key="esri-sat"
+                url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+                attribution='Esri, Maxar, Earthstar Geographics'
+                maxNativeZoom={17}
+                maxZoom={18}
+                keepBuffer={6}
+                updateWhenIdle={false}
+                updateWhenZooming={false}
+              />
+            )}
+            {basemap === 'light' && (
+              <TileLayer
+                key="esri-light"
+                url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}"
+                attribution='Esri, HERE, Garmin, &copy; OpenStreetMap'
+                maxNativeZoom={17}
+                maxZoom={18}
+                keepBuffer={6}
+                updateWhenIdle={false}
+                updateWhenZooming={false}
+              />
+            )}
 
             {/* Kısıtlı hava sahaları */}
             {showAirspaces && airspaceData?.geojson && (
@@ -1347,21 +1397,33 @@ export default function OptimizerPage() {
               />
             )}
 
-            {/* Optimize rota — cyan parlak çizgi */}
-            {optRoute && toSegments(optRoute.waypoints).map((segment, i) => (
+            {/* 4B RL (PPO) Optimize rota — parlak mor ana çizgi (altta, daha kalın) */}
+            {show4dRoute && optRoute && toSegments(optRoute.waypoints).map((segment, i) => (
               <Polyline
-                key={`opt-${i}`}
+                key={`opt-${routeRenderKey}-${i}`}
                 positions={segment}
-                pathOptions={{ color: '#00d4ff', weight: 4, opacity: 0.85 }}
+                renderer={routeSvgRenderer}
+                pathOptions={{ color: '#a855f7', weight: 4.5, opacity: 0.9 }}
               />
             ))}
 
-            {/* Standart rota — kırmızı kesik çizgi */}
-            {stdRoute && toSegments(stdRoute.waypoints).map((segment, i) => (
+            {/* Gerçek uçuş ADS-B izi — amber/turuncu çizgi */}
+            {showRealRoute && validation?.available && validation.actual?.track_waypoints && validation.actual.track_waypoints.length >= 2 && toSegments(validation.actual.track_waypoints).map((segment, i) => (
               <Polyline
-                key={`std-${i}`}
+                key={`real-${routeRenderKey}-${i}`}
                 positions={segment}
-                pathOptions={{ color: '#ef4444', weight: 2.5, opacity: 0.7, dashArray: '10,8' }}
+                renderer={routeSvgRenderer}
+                pathOptions={{ color: '#f59e0b', weight: 3, opacity: 0.9 }}
+              />
+            ))}
+
+            {/* Statik 2B A* Fizik rotası — cyan kesik çizgi (üstte, çakışan yollarda da net görünür) */}
+            {show2dRoute && staticRouteWaypoints && staticRouteWaypoints.length >= 2 && toSegments(staticRouteWaypoints).map((segment, i) => (
+              <Polyline
+                key={`static2d-${routeRenderKey}-${i}`}
+                positions={segment}
+                renderer={routeSvgRenderer}
+                pathOptions={{ color: '#00d4ff', weight: 2.5, opacity: 0.95, dashArray: '7,7' }}
               />
             ))}
 
@@ -1373,7 +1435,7 @@ export default function OptimizerPage() {
                 : [selectedOrigin.latitude, selectedOrigin.longitude];
               return (
                 <Marker position={pos} icon={airportIcon}>
-                  <Popup><div className="text-xs font-mono"><strong className="text-cyan-600">{selectedOrigin.icao}</strong><br/>{selectedOrigin.name}</div></Popup>
+                  <Popup><div className="text-xs font-mono"><strong className="text-cyan-600">{selectedOrigin.icao}</strong><br />{selectedOrigin.name}</div></Popup>
                 </Marker>
               );
             })()}
@@ -1384,17 +1446,17 @@ export default function OptimizerPage() {
                 : [selectedDest.latitude, selectedDest.longitude];
               return (
                 <Marker position={pos} icon={airportIcon}>
-                  <Popup><div className="text-xs font-mono"><strong className="text-cyan-600">{selectedDest.icao}</strong><br/>{selectedDest.name}</div></Popup>
+                  <Popup><div className="text-xs font-mono"><strong className="text-cyan-600">{selectedDest.icao}</strong><br />{selectedDest.name}</div></Popup>
                 </Marker>
               );
             })()}
 
             {/* Optimize rota waypoint noktaları */}
-            {optRoute?.waypoints && (() => {
+            {show4dRoute && optRoute?.waypoints && (() => {
               const unwrapped = toPolyline(optRoute.waypoints);
               return optRoute.waypoints
                 .map((wp: { type: string; name: string }, i: number) => {
-                  if (wp.type !== 'waypoint' && wp.type !== 'corridor') return null;
+                  if (wp.type !== 'waypoint' && wp.type !== 'corridor' && wp.type !== 'rl_waypoint') return null;
                   return (
                     <Marker key={`opt-${i}`} position={unwrapped[i]} icon={waypointIcon}>
                       <Popup><span className="text-xs font-mono">{wp.name}</span></Popup>
@@ -1409,37 +1471,37 @@ export default function OptimizerPage() {
                 performans amacıyla canvas noktalarına düşülür. */}
             {showTraffic && (useAircraftIcons
               ? liveFlights.map(flight => {
-                  if (!flight.latitude || !flight.longitude) return null;
-                  const isSelected = selectedFlight?.icao24 === flight.icao24;
-                  return (
-                    <Marker
-                      key={flight.icao24}
-                      position={[flight.latitude, flight.longitude]}
-                      icon={aircraftIcon(flight.aircraft_class, flight.true_track, { selected: isSelected })}
-                      eventHandlers={{
-                        click: () => setSelectedFlight(flight),
-                      }}
-                      zIndexOffset={isSelected ? 1000 : 0}
-                    />
-                  );
-                })
+                if (!flight.latitude || !flight.longitude) return null;
+                const isSelected = selectedFlight?.icao24 === flight.icao24;
+                return (
+                  <Marker
+                    key={flight.icao24}
+                    position={[flight.latitude, flight.longitude]}
+                    icon={aircraftIcon(flight.aircraft_class, flight.true_track, { selected: isSelected })}
+                    eventHandlers={{
+                      click: () => setSelectedFlight(flight),
+                    }}
+                    zIndexOffset={isSelected ? 1000 : 0}
+                  />
+                );
+              })
               : liveFlights.map(flight => {
-                  if (!flight.latitude || !flight.longitude) return null;
-                  return (
-                    <CircleMarker
-                      key={flight.icao24}
-                      center={[flight.latitude, flight.longitude]}
-                      radius={selectedFlight?.icao24 === flight.icao24 ? 5 : 2.5}
-                      pathOptions={{
-                        color: selectedFlight?.icao24 === flight.icao24 ? '#00d4ff' : '#f59e0b',
-                        weight: 1,
-                        fillColor: selectedFlight?.icao24 === flight.icao24 ? '#00d4ff' : '#fbbf24',
-                        fillOpacity: 0.85,
-                      }}
-                      eventHandlers={{ click: () => setSelectedFlight(flight) }}
-                    />
-                  );
-                }))}
+                if (!flight.latitude || !flight.longitude) return null;
+                return (
+                  <CircleMarker
+                    key={flight.icao24}
+                    center={[flight.latitude, flight.longitude]}
+                    radius={selectedFlight?.icao24 === flight.icao24 ? 5 : 2.5}
+                    pathOptions={{
+                      color: selectedFlight?.icao24 === flight.icao24 ? '#00d4ff' : '#f59e0b',
+                      weight: 1,
+                      fillColor: selectedFlight?.icao24 === flight.icao24 ? '#00d4ff' : '#fbbf24',
+                      fillOpacity: 0.85,
+                    }}
+                    eventHandlers={{ click: () => setSelectedFlight(flight) }}
+                  />
+                );
+              }))}
           </MapContainer>
 
           {/* Seçili uçak detay paneli */}
@@ -1466,9 +1528,8 @@ export default function OptimizerPage() {
             <div className="hidden lg:flex absolute top-4 right-4 z-[1000] glass-card rounded-lg px-3 py-2 gap-4 items-center pointer-events-none">
               <div>
                 <div className="text-[8px] text-gray-500 tracking-wider">TASARRUF</div>
-                <div className={`text-xs font-bold tabular-nums ${
-                  result.savings.fuel_saved_kg > 0 ? 'text-emerald-400' : 'text-amber-400'
-                }`}>
+                <div className={`text-xs font-bold tabular-nums ${result.savings.fuel_saved_kg > 0 ? 'text-emerald-400' : 'text-amber-400'
+                  }`}>
                   {result.savings.fuel_saved_kg > 0 ? '−' : '+'}
                   {Math.abs(result.savings.fuel_saved_kg).toFixed(0)} kg
                 </div>
@@ -1495,18 +1556,61 @@ export default function OptimizerPage() {
             </div>
           )}
 
-          {/* Legend */}
-          <div className="absolute bottom-4 right-4 z-[1000] glass-card rounded-lg p-3 max-w-[220px]">
+          {/* Legend — tıklanarak katman aç/kapat */}
+          <div className="absolute bottom-4 right-4 z-[1000] glass-card rounded-lg p-3 max-w-[230px]">
             <div className="text-[9px] font-mono text-gray-400 space-y-1.5">
-              <div className="flex items-center gap-2">
-                <div className="w-4 h-0.5 bg-red-500 rounded" style={{ borderStyle: 'dashed' }} />
-                <span>Standart Rota</span>
+              <button
+                type="button"
+                onClick={() => setShow4dRoute(v => !v)}
+                className={`flex items-center gap-2 w-full text-left transition-opacity ${show4dRoute ? 'opacity-100 text-violet-300' : 'opacity-40 line-through'}`}
+              >
+                <div className="w-4 h-1 bg-purple-500 rounded shrink-0" />
+                <span>4B RL (PPO) Rotası</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShow2dRoute(v => !v)}
+                className={`flex items-center gap-2 w-full text-left transition-opacity ${show2dRoute ? 'opacity-100 text-cyan-300' : 'opacity-40 line-through'}`}
+              >
+                <div className="w-4 h-0.5 border-t-2 border-dashed border-cyan-400 shrink-0" />
+                <span>Statik 2B A* Rotası</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRealRoute(v => !v)}
+                className={`flex items-center gap-2 w-full text-left transition-opacity ${showRealRoute ? 'opacity-100 text-amber-300' : 'opacity-40 line-through'}`}
+              >
+                <div className="w-4 h-1 bg-amber-500 rounded shrink-0" />
+                <span>
+                  Gerçek Uçuş (ADS-B)
+                  {validationLoading
+                    ? ' · aranıyor…'
+                    : (validation?.available && validation.actual?.track_waypoints?.length ? '' : ' · yok')}
+                </span>
+              </button>
+              <div className="flex items-center gap-1 pt-1 border-t border-gray-800/80">
+                {(['dark', 'satellite', 'light'] as const).map(mode => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      if (mode === 'dark') {
+                        tileErrCountRef.current = 0;
+                        setDarkFallback(false);
+                      }
+                      setBasemap(mode);
+                    }}
+                    className={`flex-1 px-1.5 py-0.5 rounded text-[8px] border transition-colors ${
+                      basemap === mode
+                        ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
+                        : 'border-gray-800 bg-black/25 text-gray-500 hover:text-gray-300'
+                    }`}
+                  >
+                    {mode === 'dark' ? 'Koyu' : mode === 'satellite' ? 'Uydu' : 'Açık'}
+                  </button>
+                ))}
               </div>
-              <div className="flex items-center gap-2">
-                <div className="w-4 h-0.5 bg-cyan-400 rounded" />
-                <span>Optimize Rota</span>
-              </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 pt-0.5 border-t border-gray-800/80">
                 <MapPin size={8} className="text-cyan-400" />
                 <span>Havalimanı</span>
               </div>
@@ -1549,6 +1653,32 @@ export default function OptimizerPage() {
         </div>
       </div>
 
+      {/* ── Mobil alt sekmeler ───────────────────────────────── */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-[1002] grid grid-cols-3 border-t border-cyan-500/20 bg-black/90 backdrop-blur-md print:hidden">
+        {([
+          { key: 'form' as const, label: 'UÇUŞ', icon: Plane },
+          { key: 'map' as const, label: 'HARİTA', icon: MapPin },
+          { key: 'results' as const, label: 'SONUÇ', icon: BarChart3 },
+        ]).map(tab => {
+          const Icon = tab.icon;
+          const active = mobileView === tab.key;
+          return (
+            <button
+              key={tab.key}
+              onClick={() => setMobileView(tab.key)}
+              className={`relative flex flex-col items-center justify-center gap-0.5 py-2.5 text-[9px] font-bold tracking-wider transition-colors ${active ? 'text-cyan-400 bg-cyan-500/10' : 'text-gray-500 hover:text-gray-300'
+                }`}
+            >
+              <Icon size={16} />
+              {tab.label}
+              {tab.key === 'results' && result && (
+                <span className="absolute top-1.5 right-[calc(50%-18px)] w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
       {/* ── Yazdırma raporu (yalnızca print) ─────────────────── */}
       {result && <PrintReport result={result} />}
     </div>
@@ -1566,22 +1696,7 @@ function MiniInfo({ label, value }: { label: string; value: string }) {
   );
 }
 
-function RouteRow({
-  color, label, distance, fuel, time, level,
-}: {
-  color: string; label: string;
-  distance?: number; fuel?: number; time?: number; level?: number;
-}) {
-  return (
-    <div className="flex items-center gap-2 text-[10px]">
-      <div className={`w-3 h-0.5 ${color} rounded`} />
-      <span className="text-gray-400 flex-1">
-        {label}: {fmt(distance)} NM, {fmt(fuel)} kg, {fmt(time, 1)} dk
-        {level ? `, FL${Math.round(level / 100)}` : ''}
-      </span>
-    </div>
-  );
-}
+
 
 /**
  * Tarayıcı yazdırma raporu.

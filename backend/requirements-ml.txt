@@ -1,0 +1,7 @@
+# Derin öğrenme / ML bağımlılıkları
+#   CPU:  pip install -r requirements-ml.txt
+#   CUDA: pip install torch --index-url https://download.pytorch.org/whl/cu128
+#         ardından: pip install -r requirements.txt
+# CUDA tekerleği, bu dosyadaki varsayılan CPU kurulumunun yerine geçer.
+-r requirements.txt
+torch>=2.6,<3.0

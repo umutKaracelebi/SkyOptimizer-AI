@@ -1,0 +1,16 @@
+{
+  "generated_at": "2026-11-24T17:18:50+00:00",
+  "days": 2,
+  "airports": 35,
+  "candidates": 17588,
+  "sampled": 5000,
+  "rows": 4672,
+  "routes": 2132,
+  "aircraft_types": 50,
+  "skipped": {
+    "no_wind": 0,
+    "infeasible": 0,
+    "ratio": 328
+  },
+  "elapsed_sec": 420.2
+}

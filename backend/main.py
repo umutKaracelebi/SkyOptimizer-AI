@@ -22,6 +22,7 @@ from services.adsb_service import (
     get_recent_arrivals,
     get_recent_departures,
     find_recent_flight,
+    get_history_status,
 )
 from services.aircraft_service import get_aircraft, enrich_flights
 from services.airspace_service import airspace_meta, feature_geojson
@@ -29,6 +30,7 @@ from services.stats_store import get_totals, record_optimization
 from services.weather_service import get_metar, get_taf, get_weather_at_point
 from services.wind_service import get_upper_winds, get_winds_multi_level
 from services.route_planner import plan_route
+from services.model_card_service import get_model_card
 from services.validation_service import validate_route
 from optimization.performance import (
     CI_DEFAULT,
@@ -38,7 +40,7 @@ from optimization.performance import (
     get_performance,
 )
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.5.1"
 
 app = FastAPI(
     title="SkyOptimizer AI",
@@ -78,7 +80,24 @@ async def api_status():
     """API limit durumu ve cache istatistikleri."""
     return {
         "opensky_limits": opensky_limiter.status,
+        "opensky_history": get_history_status(),
         "cache_stats": cache.stats,
+    }
+
+
+@app.get("/api/model-card", tags=["Yapay Zekâ"])
+async def api_model_card():
+    """Model kartı: veri seti, eğitim metrikleri, benchmark ve sınırlar."""
+    return get_model_card()
+
+
+@app.get("/api/benchmark", tags=["Yapay Zekâ"])
+async def api_benchmark():
+    """Sabit rota setinde tasarruf, MAPE ve duyarlılık raporu."""
+    card = get_model_card()
+    return card.get("benchmark") or {
+        "available": False,
+        "reason": "Benchmark raporu henüz üretilmedi.",
     }
 
 
@@ -93,6 +112,7 @@ async def api_config():
     perf = get_performance(DEFAULT_AIRCRAFT)
     return {
         "version": APP_VERSION,
+        "opensky": get_history_status(),
         "cost_index": {
             "min": CI_MIN,
             "max": CI_MAX,
@@ -253,7 +273,7 @@ async def api_get_flight_track(icao24: str, time_s: int = Query(0)):
 async def api_recent_flights(
     airport: str = Query(..., description="ICAO kod"),
     direction: str = Query("arrival", pattern="^(arrival|departure)$"),
-    hours: int = Query(12, ge=1, le=48, description="Anonim erişimde en fazla 12"),
+    hours: int = Query(24, ge=1, le=168, description="Kimlik doğrulamada 168 (7 gün), anonimde 12 saat"),
 ):
     """Son N saatte bir havalimanına inen/kalkan gerçek uçuşlar."""
     if direction == "departure":
@@ -265,9 +285,9 @@ async def api_recent_flights(
 async def api_find_flight(
     origin: str = Query(...),
     destination: str = Query(...),
-    hours: int = Query(12, ge=1, le=48),
+    hours: int = Query(168, ge=1, le=168),
 ):
-    """Son N saatte origin → destination uçmuş gerçek uçuşu bul."""
+    """1. günden başlayıp bulamadıkça +1 gün genişleyerek gerçek uçuşu bul."""
     return await find_recent_flight(origin, destination, hours)
 
 
@@ -327,10 +347,10 @@ async def api_compare_routes(payload: dict):
 @app.post("/api/validate", tags=["Doğrulama"])
 async def api_validate_route(payload: dict):
     """
-    Modeli son 24 saatteki gerçek bir ADS-B uçuşuyla karşılaştır.
+    Modeli 1. günden başlayıp bulamadıkça +1 gün genişleyen gerçek bir ADS-B uçuşuyla karşılaştır.
 
     Body: origin, destination, aircraft_type (opsiyonel), cost_index,
-    optimization_weights, hours (1-48)
+    optimization_weights, hours (1-168, varsayılan 168 = 7 gün üst sınır)
     """
     origin = str(payload.get("origin", "")).strip().upper()
     dest = str(payload.get("destination", "")).strip().upper()
@@ -348,65 +368,8 @@ async def api_validate_route(payload: dict):
         aircraft_type=payload.get("aircraft_type"),
         cost_index=cost_index,
         weights=payload.get("optimization_weights"),
-        hours=int(payload.get("hours", 12)),
+        hours=int(payload.get("hours", 168)),
     )
-
-
-@app.post("/api/predict", tags=["Yapay Zekâ"])
-async def api_ml_predict(payload: dict):
-    """
-    Eğitilmiş AI modeli ile hızlı yakıt/süre/CO₂ tahmini.
-    Model yoksa fallback olarak CostModel kullanır.
-    """
-    from optimization.ml_predictor import get_predictor
-    from optimization.cost_model import CostModel
-    from utils.geo import wind_components
-
-    distance = payload.get("distance_nm", 0)
-    wind_spd = payload.get("wind_speed_kts", 0)
-    wind_dir = payload.get("wind_direction", 0)
-    heading = payload.get("heading", 0)
-    altitude = payload.get("altitude_ft", 35000)
-    cost_index = payload.get("cost_index", CI_DEFAULT)
-
-    hw, cw = wind_components(wind_spd, wind_dir, heading)
-
-    predictor = get_predictor()
-    ai_result = predictor.predict(
-        distance_nm=distance,
-        wind_speed_kts=wind_spd,
-        wind_direction_deg=wind_dir,
-        aircraft_heading_deg=heading,
-        altitude_ft=altitude,
-        headwind_kts=hw,
-        crosswind_kts=cw,
-    )
-
-    # Fizik modeli (her zaman hesapla — karşılaştırma için)
-    cost_model = CostModel("B738", cost_index=cost_index)
-    physics = cost_model.calculate_segment_cost(
-        distance_nm=distance,
-        wind_speed_kts=wind_spd,
-        wind_direction=wind_dir,
-        aircraft_heading=heading,
-        altitude_ft=altitude,
-    )
-
-    physics_result = {
-        "fuel_kg": round(physics["fuel_kg"], 1),
-        "time_min": round(physics["time_min"], 1),
-        "co2_kg": round(physics["co2_kg"], 1),
-        "source": "cost_model",
-    }
-
-    return {
-        "ai_prediction": ai_result,
-        "physics_prediction": physics_result,
-        "model_available": ai_result is not None,
-        "ai_vs_physics_error_percent": predictor.error_vs_physics(
-            ai_result, physics_result
-        ),
-    }
 
 
 # ─── Cumulative Savings (SQLite) ────────────────────────────────────

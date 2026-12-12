@@ -1,9 +1,9 @@
 """
-SkyOptimizer AI — Rota Planlayıcı
+SkyOptimizer AI — Rota Planlayıcı (Eşit Koşullar Ortak Koridor).
 
-Rüzgâr örnekleme + optimizasyon + hava durumu + kayıt işlemlerini tek
-yerde toplar. `/api/optimize` ve gerçek uçuş doğrulama aynı boru hattını
-kullanır; böylece iki uç nokta asla farklı varsayımlarla hesaplamaz.
+Rüzgâr örnekleme + ortak koridor kurulumu + bağımsız Statik 2B Fizik ve 4B RL
+çözücüleri + hava durumu + kayıt işlemlerini tek boru hattında toplar.
+`/api/optimize` ve `/api/validate` aynı boru hattını kullanır.
 """
 
 from __future__ import annotations
@@ -13,8 +13,24 @@ import math
 from datetime import datetime, timezone
 from typing import Optional
 
-from optimization.astar import DEFAULT_WEIGHTS, find_optimal_route
-from optimization.performance import CI_DEFAULT, METHOD_NOTES, get_performance
+from ml.flight_env import NUM_LANES, build_real_scenario
+from optimization.astar import (
+    DEFAULT_WEIGHTS,
+    _calculate_savings,
+    _waypoint_ids,
+)
+from optimization.performance import (
+    CI_DEFAULT,
+    FUEL_PRICE_USD_PER_KG,
+    METHOD_NOTES,
+    get_performance,
+)
+from optimization.rl_planner import (
+    CARBON_PRICE_USD_PER_KG,
+    TIME_COST_USD_PER_MIN,
+    plan_route_rl,
+    solve_static_2d_corridor,
+)
 from services.airport_service import get_airport
 from services.stats_store import record_optimization
 from services.weather_service import get_metar, get_taf
@@ -81,6 +97,18 @@ async def _weather_card(icao: str) -> dict:
     }
 
 
+def _normalize_weights(weights: Optional[dict]) -> dict:
+    raw = weights or DEFAULT_WEIGHTS
+    clean = {
+        k: max(0.0, float(raw.get(k, DEFAULT_WEIGHTS[k]) or 0.0))
+        for k in ("fuel", "time", "co2")
+    }
+    total = sum(clean.values())
+    if total <= 0:
+        return dict(DEFAULT_WEIGHTS)
+    return {k: v / total for k, v in clean.items()}
+
+
 async def plan_route(
     origin_icao: str,
     destination_icao: str,
@@ -95,13 +123,11 @@ async def plan_route(
     allow_past: bool = False,
 ) -> dict:
     """
-    Tam bir rota planı üret.
+    Tam bir rota planı üret (eşit koşullar ortak koridor protokolü).
 
-    Args:
-        wind_levels: Test/ileri kullanım için hazır rüzgâr haritaları
-            ({level_mb: {(lat,lon): {"speed","dir"}}}). Verilmezse GFS'ten
-            çekilir.
-        record: Sonucu SQLite birikim deposuna yaz.
+    Standart, Statik 2B Fizik ve 4B RL aynı koridor, aynı 3B rüzgâr (IDW),
+    aynı hava sahası maskesi ve aynı OpenAP 4B değerlendirici üzerinde
+    birbirinden tamamen bağımsız hesaplanır.
     """
     origin = get_airport(origin_icao)
     dest = get_airport(destination_icao)
@@ -131,19 +157,184 @@ async def plan_route(
             wind_levels[level_mb] = build_wind_map(points, winds)
         wind_source = "open-meteo-gfs"
 
-    result = await find_optimal_route(
-        origin_icao=origin_icao,
-        destination_icao=destination_icao,
-        aircraft_type=aircraft_type,
-        weights=weights or DEFAULT_WEIGHTS,
-        cost_index=cost_index,
-        wind_levels=wind_levels,
-        avoid_airspace=avoid_airspace,
-    )
-    if "error" in result:
-        return result
+    eff_weights = _normalize_weights(weights)
+    ci = float(max(0.0, min(200.0, cost_index)))
 
-    # ─── Rüzgâr özeti ─────────────────────────────────────────────
+    # ── 1) Ortak 7 şeritli koridor senaryosu (saf great-circle, A* bağımsız) ──
+    scenario = build_real_scenario(
+        origin=origin,
+        destination=dest,
+        aircraft_type=aircraft_type,
+        wind_levels=wind_levels,
+        weights=eff_weights,
+        cost_index=ci,
+        avoid_airspace=avoid_airspace,
+        centerline_waypoints=None,
+    )
+
+    # ── 2) Standart (en kısa) & Statik 2B Fizik (sabit irtifa/CI global 2B) ──
+    # CPU işleri event loop'u dondurmasın diye iş parçacığına alınır.
+    static_res = await asyncio.to_thread(
+        solve_static_2d_corridor,
+        scenario=scenario,
+        origin=origin,
+        destination=dest,
+        perf=perf,
+        weights=eff_weights,
+    )
+    standard = static_res["standard_route"]
+    std_score = static_res["standard_score_usd"]
+    static_physics_route = static_res["static_physics_route"]
+    static_score = static_res["static_physics_score_usd"]
+
+    # ── 3) Bağımsız 4B ML (RL) Ajanı (aynı ortak senaryo) ───────────
+    rl_out = await asyncio.to_thread(
+        plan_route_rl,
+        origin=origin,
+        destination=dest,
+        aircraft_type=aircraft_type,
+        wind_levels=wind_levels,
+        weights=eff_weights,
+        cost_index=ci,
+        avoid_airspace=avoid_airspace,
+        scenario=scenario,
+    )
+
+    rl_agent_info: dict = {"available": False, "reason": rl_out.get("reason")}
+    if rl_out.get("available"):
+        rl_route = rl_out["route"]
+        rl_score = rl_out["score_usd"]
+        greedy_score = rl_out.get("greedy_score_usd", rl_score)
+
+        # Güvenlik ağı: RL standart rotadan pahalıysa standart rotaya dön
+        reverted = rl_score > std_score + 1e-6
+        chosen_route = standard if reverted else rl_route
+        chosen_score = std_score if reverted else rl_score
+
+        rl_meta = rl_out["rl_meta"]
+        route_selection = {
+            "method": "rl_4d_ppo",
+            "label": "4B Pekiştirmeli Öğrenme (BC+PPO)",
+            "selection_basis": "standard_fallback" if reverted else "rl_4d_policy",
+            "candidate_count": rl_meta["steps"],
+            "selected_candidate": "standard-fallback" if reverted else "rl-4d-ppo",
+            "selected_level_mb": chosen_route["level_mb"],
+            "selected_level_label": f"FL{int(round(chosen_route['cruise_altitude_ft'] / 100)):03d}",
+            "ml_available": True,
+            "time_factor": None,
+            "calibrated_score_usd": round(chosen_score, 2),
+            "physics_score_usd": round(static_score, 2),
+            "physics_only_candidate": "static-2d-corridor",
+            "physics_only_level_mb": static_physics_route["level_mb"],
+            "changed_vs_physics_only": not reverted,
+            "reverted": reverted,
+            "step_changes": rl_meta["step_changes"],
+            "levels_used": rl_meta["levels_used"],
+            "cost_indices_used": rl_meta["cost_indices_used"],
+            "inference_ms": rl_meta["inference_ms"],
+            "note": (
+                "Ortak 7 şeritli koridorda Statik 2B Fizik'ten tamamen bağımsız "
+                "olarak yatay şerit, step-climb irtifa ve dinamik Cost Index "
+                "kararları 4B RL (BC+PPO) ajanıyla üretildi ve aynı OpenAP 4B "
+                "fiziğiyle ölçüldü."
+            ),
+        }
+        rl_agent_info = {
+            **rl_meta,
+            "reverted": reverted,
+            "score_usd": round(rl_score, 2),
+            "greedy_score_usd": round(greedy_score, 2),
+            "greedy_beats_static": greedy_score <= static_score + 1e-6,
+            "static_physics_score_usd": round(static_score, 2),
+            "savings_vs_static_physics_pct": round(
+                (static_score - chosen_score) / static_score * 100.0 if static_score else 0.0, 2
+            ),
+        }
+    else:
+        # PyTorch/model yoksa güvenli 2B koridor fiziği
+        reverted = static_score > std_score + 1e-6
+        chosen_route = standard if reverted else {**static_physics_route, "type": "optimized"}
+        chosen_score = std_score if reverted else static_score
+        route_selection = {
+            "method": "static_2d_corridor_physics",
+            "label": "Statik 2B Fizik (Yedek)",
+            "selection_basis": "standard_fallback" if reverted else "physics_cost",
+            "candidate_count": len(scenario.levels),
+            "selected_candidate": "standard-fallback" if reverted else "static-2d-corridor",
+            "selected_level_mb": chosen_route["level_mb"],
+            "selected_level_label": f"FL{int(round(chosen_route['cruise_altitude_ft'] / 100)):03d}",
+            "ml_available": False,
+            "time_factor": None,
+            "calibrated_score_usd": round(chosen_score, 2),
+            "physics_score_usd": round(static_score, 2),
+            "physics_only_candidate": "static-2d-corridor",
+            "physics_only_level_mb": static_physics_route["level_mb"],
+            "changed_vs_physics_only": False,
+            "reverted": reverted,
+            "note": "4B RL modeli yüklü değil; ortak koridorda Statik 2B Fizik kullanıldı.",
+        }
+
+    chosen_route["selection"] = route_selection
+
+    # ── 4) Tasarruf ve karşılaştırma metrikleri ─────────────────────
+    time_cost_per_min = perf.time_cost_usd_per_min()
+    savings = _calculate_savings(standard, chosen_route, time_cost_usd_per_min=time_cost_per_min)
+    savings["score_standard_usd"] = round(std_score, 2)
+    savings["score_optimized_usd"] = round(chosen_score, 2)
+    savings["score_saved_usd"] = round(std_score - chosen_score, 2)
+    savings["score_saved_percent"] = round(
+        (std_score - chosen_score) / std_score * 100.0 if std_score else 0.0, 2
+    )
+    savings["ml_selected"] = bool(rl_out.get("available") and not reverted)
+    savings["vs_static_physics_fuel_kg"] = round(
+        static_physics_route["estimated_fuel_kg"] - chosen_route["estimated_fuel_kg"], 1
+    )
+    savings["vs_static_physics_time_min"] = round(
+        static_physics_route["estimated_time_min"] - chosen_route["estimated_time_min"], 1
+    )
+    savings["vs_static_physics_score_usd"] = round(static_score - chosen_score, 2)
+    savings["vs_static_physics_score_percent"] = round(
+        (static_score - chosen_score) / static_score * 100.0 if static_score else 0.0, 2
+    )
+
+    has_savings = (
+        abs(savings["fuel_saved_percent"]) >= 0.1
+        or abs(savings["time_saved_percent"]) >= 0.1
+        or abs(savings["score_saved_percent"]) >= 0.1
+    )
+    routes_identical = (
+        _waypoint_ids(standard["waypoints"]) == _waypoint_ids(chosen_route["waypoints"])
+        and standard["level_mb"] == chosen_route["level_mb"]
+        and int(standard.get("cost_index", ci)) == int(chosen_route.get("cost_index", ci))
+        and int(chosen_route.get("step_changes", 0)) == 0
+    )
+
+    feasibility = {
+        "feasible": bool(chosen_route.get("feasible", True)),
+        "fuel_capacity_kg": chosen_route.get("fuel_capacity_kg"),
+        "fuel_margin_kg": chosen_route.get("fuel_margin_kg"),
+        "note": (
+            None if chosen_route.get("feasible", True) else
+            "Tahmini yakıt, uçağın yakıt kapasitesini aşıyor; bu rota "
+            "tek yakıt ikmaliyle uçulamaz. Daha uzun menzilli bir uçak "
+            "tipi seçin veya ara iniş ekleyin."
+        ),
+    }
+
+    if not perf.known_type:
+        warning = (
+            f"{aircraft_type} OpenAP veritabanında bulunamadı; B738 "
+            "performansıyla yaklaşık hesaplandı."
+        )
+    elif perf.is_proxy:
+        warning = (
+            f"{aircraft_type} için OpenAP'ta doğrudan model yok; "
+            f"{perf.performance_type} vekil performansı kullanıldı (±%5)."
+        )
+    else:
+        warning = None
+
+    # ── 5) Rüzgâr özeti ─────────────────────────────────────────────
     all_speeds = []
     all_dirs = []
     for wind_map in wind_levels.values():
@@ -162,6 +353,13 @@ async def plan_route(
         avg_dir = 0.0
 
     plan = sampling_plan(distance)
+    level_wind_counts = {lv: len(wind_levels.get(lv) or {}) for lv in levels}
+    calibration = {
+        "available": False,
+        "retired": True,
+        "reason": "Eski ADS-B süre kalibrasyonu kaldırıldı; aktif ML modeli 4B RL (BC+PPO) ajanımızdır.",
+    }
+
     payload = {
         "origin": origin,
         "destination": dest,
@@ -182,8 +380,55 @@ async def plan_route(
             "origin": await _weather_card(origin_icao) if with_weather else None,
             "destination": await _weather_card(destination_icao) if with_weather else None,
         },
+        "optimized_route": chosen_route,
+        "standard_route": standard,
+        "static_physics_route": static_physics_route,
+        "savings": savings,
+        "routes_identical": routes_identical,
+        "has_measurable_savings": has_savings,
+        "comparison_basis": {
+            "description": (
+                "Eşit koşullar protokolü: Standart rota, Statik 2B Fizik ve 4B RL "
+                "birebir aynı 7 şeritli koridor, aynı 3B GFS rüzgâr alanı (IDW), "
+                "aynı hava sahası maskesi ve aynı OpenAP 4B değerlendirici "
+                "(evaluate_route_4d) üzerinde birbirinden bağımsız çalışır. "
+                "Statik 2B Fizik sabit irtifa + sabit Cost Index kullanırken "
+                "4B RL ajanı yatay şerit + step-climb + dinamik Cost Index üretir."
+            ),
+            "equal_conditions": True,
+            "shared_corridor_lanes": NUM_LANES,
+            "shared_corridor_steps": scenario.num_steps,
+            "evaluator": "OpenAP 4D (evaluate_route_4d)",
+            "weights": {k: round(v, 3) for k, v in eff_weights.items()},
+            "wind_samples": sum(level_wind_counts.values()),
+            "wind_levels": level_wind_counts,
+            "cost_index": int(ci),
+            "time_cost_usd_per_min": time_cost_per_min,
+            "fuel_price_usd_per_kg": FUEL_PRICE_USD_PER_KG,
+            "carbon_price_usd_per_kg": CARBON_PRICE_USD_PER_KG,
+        },
+        "levels": static_res["levels"],
+        "airspace": static_res["airspace"],
+        "feasibility": feasibility,
+        "optimization_reverted": reverted,
+        "route_selection": route_selection,
+        "graph_stats": static_res["graph_stats"],
+        "aircraft_performance": {
+            "aircraft_type": aircraft_type,
+            "known_type": perf.known_type,
+            "performance_type": perf.performance_type,
+            "is_proxy": perf.is_proxy,
+            "cost_index": chosen_route.get("cost_index", int(ci)),
+            "mach": chosen_route.get("mach", round(perf.mach_for_ci(ci), 3)),
+            "cruise_altitude_ft": chosen_route["cruise_altitude_ft"],
+            "takeoff_mass_kg": chosen_route["takeoff_mass_kg"],
+            "landing_mass_kg": chosen_route["landing_mass_kg"],
+            "method_notes": METHOD_NOTES,
+        },
         "method_notes": METHOD_NOTES,
-        **result,
+        "warnings": [] if not warning else [warning],
+        "real_world_calibration": calibration,
+        "rl_agent": rl_agent_info,
     }
 
     if record:
@@ -192,10 +437,10 @@ async def plan_route(
                 "origin": origin,
                 "destination": dest,
                 "aircraft_type": aircraft_type,
-                "savings": result.get("savings"),
-                "standard_route": result.get("standard_route"),
-                "optimized_route": result.get("optimized_route"),
-                "aircraft_performance": result.get("aircraft_performance"),
+                "savings": payload.get("savings"),
+                "standard_route": payload.get("standard_route"),
+                "optimized_route": payload.get("optimized_route"),
+                "aircraft_performance": payload.get("aircraft_performance"),
             },
             departure_time=timing["resolved_utc"],
         )

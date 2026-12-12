@@ -66,6 +66,12 @@ export interface AppConfig {
     description: string;
   };
   aircraft_types: AircraftTypeOption[];
+  opensky?: {
+    credentials_configured: boolean;
+    history_hours: number;
+    anonymous_history_hours: number;
+    authenticated_history_hours: number;
+  };
   default_aircraft: string;
   cruise_levels_hpa: number[];
   method_notes: Record<string, string>;
@@ -81,6 +87,22 @@ export async function getAPIStatus(): Promise<APIStatus> {
 
 export async function getConfig(): Promise<AppConfig> {
   return apiFetch<AppConfig>("/api/config");
+}
+
+export interface ModelCard {
+  available: boolean;
+  models: {
+    calibration: { name: string; type: string; metrics: Record<string, unknown> | null };
+    route_selector?: { name: string; type: string; metrics: Record<string, unknown> | null };
+  };
+  benchmark: Record<string, unknown> | null;
+  dataset: Record<string, unknown> | null;
+  data_sources: { name: string; url: string; use: string }[];
+  limitations: string[];
+}
+
+export async function getModelCard(): Promise<ModelCard> {
+  return apiFetch<ModelCard>("/api/model-card");
 }
 
 // ─── Havalimanları ──────────────────────────────────────────────────
@@ -410,6 +432,7 @@ export interface RouteInfo {
   fuel_margin_kg: number;
   phases: RoutePhaseBreakdown;
   mass_samples_kg: number[];
+  selection?: RouteSelection | { candidate: string; method: string };
 }
 
 export interface SavingsData {
@@ -448,6 +471,10 @@ export interface LevelRow {
   standard_time_min: number;
   optimized_time_min: number;
   score_usd: number;
+  calibrated_score_usd?: number;
+  standard_calibrated_score_usd?: number;
+  optimized_candidate?: string;
+  ml_available?: boolean;
   selected_standard: boolean;
   selected_optimized: boolean;
 }
@@ -484,6 +511,123 @@ export interface FeasibilityInfo {
   note: string | null;
 }
 
+export interface RealWorldCalibration {
+  available: boolean;
+  reason?: string;
+  out_of_distribution?: boolean;
+  time_factor?: number;
+  log_sigma?: number;
+  interval_80_time_factor?: [number, number];
+  interval_90_time_factor?: [number, number];
+  model?: string;
+  sample_size?: number;
+  test_mape_pct?: number;
+  physics_mape_pct?: number;
+  mape_improvement_pct?: number;
+  note?: string;
+  inputs?: {
+    headwind_kts: number;
+    crosswind_kts: number;
+    wind_speed_kts: number;
+    level_mb: number;
+    cruise_alt_ft: number;
+    aircraft_class?: string | null;
+  };
+  calibrated_optimized?: {
+    time_min: number;
+    fuel_kg: number;
+    co2_kg: number;
+    time_interval_80_min: [number, number];
+  };
+  calibrated_standard?: {
+    time_min: number;
+    fuel_kg: number;
+    co2_kg: number;
+  };
+  optimized_time_factor?: number;
+  standard_time_factor?: number;
+  standard_available?: boolean;
+  standard_note?: string;
+  factor_delta_pct?: number;
+  optimized_available?: boolean;
+}
+
+export interface RLAgentDecision {
+  step: number;
+  lane: number;
+  lane_offset_nm: number;
+  level_mb: number;
+  altitude_ft: number;
+  level_label: string;
+  cost_index: number;
+  headwind_kts: number;
+  is_step_change: boolean;
+  confidence: number;
+}
+
+export interface RLAgentInfo {
+  available: boolean;
+  reason?: string;
+  algorithm?: string;
+  inference_ms?: number;
+  steps?: number;
+  step_changes?: number;
+  levels_used?: string[];
+  cost_indices_used?: number[];
+  avg_confidence?: number;
+  reverted?: boolean;
+  score_usd?: number;
+  static_physics_score_usd?: number;
+  savings_vs_static_physics_pct?: number;
+  decisions?: RLAgentDecision[];
+  model_metrics?: {
+    val_episodes?: number;
+    mean_cost_savings_vs_center_pct?: number;
+    mean_cost_savings_vs_best_2d_pct?: number;
+    win_rate_vs_center_pct?: number;
+    win_rate_vs_best_2d_pct?: number;
+    mean_step_climbs?: number;
+    avg_inference_ms?: number;
+  } | null;
+}
+
+export interface StaticPhysicsRoute {
+  total_distance_nm: number;
+  estimated_fuel_kg: number;
+  estimated_time_min: number;
+  co2_emission_kg: number;
+  fuel_cost_usd?: number;
+  cruise_altitude_ft: number;
+  level_mb: number;
+  cost_index?: number;
+  score_usd?: number;
+  waypoints?: { latitude: number; longitude: number; name?: string; type?: string }[];
+  method?: string;
+}
+
+export interface RouteSelection {
+  method: string;
+  label: string;
+  selection_basis?: 'rl_4d_policy' | 'ml_calibrated' | 'physics_cost' | 'standard_fallback';
+  candidate_count: number;
+  selected_candidate: string;
+  selected_level_mb: number;
+  selected_level_label: string;
+  ml_available: boolean;
+  time_factor?: number | null;
+  calibrated_score_usd?: number;
+  physics_score_usd?: number;
+  physics_only_candidate: string;
+  physics_only_level_mb: number;
+  changed_vs_physics_only: boolean;
+  reverted: boolean;
+  step_changes?: number;
+  levels_used?: string[];
+  cost_indices_used?: number[];
+  inference_ms?: number;
+  note: string;
+}
+
 export interface OptimizeResult {
   origin: Airport;
   destination: Airport;
@@ -514,6 +658,8 @@ export interface OptimizeResult {
   airspace: AirspaceInfo;
   feasibility: FeasibilityInfo;
   optimization_reverted: boolean;
+  /** ML kontrollü aday rota seçiminin özeti */
+  route_selection?: RouteSelection;
   graph_stats: {
     nodes: number;
     edges: number;
@@ -526,6 +672,9 @@ export interface OptimizeResult {
     total_ms?: number;
   };
   aircraft_performance: AircraftPerformanceInfo;
+  real_world_calibration?: RealWorldCalibration;
+  rl_agent?: RLAgentInfo;
+  static_physics_route?: StaticPhysicsRoute;
   method_notes?: Record<string, string>;
   warnings?: string[];
   error?: string;
@@ -554,6 +703,7 @@ export async function compareRoutes(
 
 export interface TrackEstimate {
   track_points: number;
+  track_waypoints?: { latitude: number; longitude: number }[];
   distance_nm: number;
   fuel_kg: number;
   time_min: number;
@@ -576,6 +726,10 @@ export interface ValidationComparison {
   distance_delta_vs_actual_nm: number;
   actual_vs_shortest_extra_nm: number;
   optimized_is_better: boolean;
+  calibrated_optimized_time_min?: number;
+  physics_time_error_vs_actual_pct?: number;
+  calibrated_time_error_vs_actual_pct?: number;
+  calibration_abs_error_reduction_min?: number;
 }
 
 export interface ValidationResult {
@@ -615,8 +769,21 @@ export interface ValidationResult {
     cruise_altitude_ft: number;
   };
   comparison?: ValidationComparison;
+  real_world_calibration?: RealWorldCalibration;
+  rl_agent?: RLAgentInfo;
+  static_physics_route?: StaticPhysicsRoute;
   reliable?: boolean;
   reliability_note?: string | null;
+  search_window?: {
+    searched_days: number;
+    searched_hours: number;
+    max_days: number;
+    max_hours: number;
+    step_hours: number;
+    expanded: boolean;
+    wanted_aircraft_type?: string | null;
+    exact_type_match?: boolean | null;
+  };
   wind_info?: WindInfo;
   caveats?: string[];
   error?: string;
@@ -668,41 +835,4 @@ export async function getSavingsStats(limit: number = 12): Promise<SavingsStats>
   return apiFetch<SavingsStats>(`/api/stats/savings?limit=${limit}`);
 }
 
-// ─── Yapay Zekâ (ML) Tahmin ─────────────────────────────────────────
-
-export interface PredictRequest {
-  distance_nm: number;
-  wind_speed_kts: number;
-  wind_direction: number;
-  heading: number;
-  altitude_ft?: number;
-  cost_index?: number;
-}
-
-export interface PredictionValues {
-  fuel_kg: number;
-  time_min: number;
-  co2_kg: number;
-  source: string;
-}
-
-export interface PredictResult {
-  ai_prediction: PredictionValues | null;
-  physics_prediction: PredictionValues;
-  model_available: boolean;
-  /** Modelin fizik motorundan ne kadar saptığı (%) — surrogate model kalitesi */
-  ai_vs_physics_error_percent: {
-    fuel_kg: number;
-    time_min: number;
-    co2_kg: number;
-  };
-}
-
-export async function mlPredict(
-  request: PredictRequest
-): Promise<PredictResult> {
-  return apiFetch<PredictResult>("/api/predict", {
-    method: "POST",
-    body: JSON.stringify(request),
-  });
-}
+// ─── ML rota seçimi / kalibrasyon ──────────────────────────────────

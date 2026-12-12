@@ -35,7 +35,7 @@ from optimization.performance import (
 )
 from services.airport_service import get_airport
 from services.airspace_service import relevant_features
-from utils.geo import haversine_nm
+from utils.geo import haversine_nm, initial_bearing
 
 DEFAULT_WEIGHTS = {"fuel": 0.4, "time": 0.35, "co2": 0.25}
 
@@ -55,6 +55,9 @@ async def find_optimal_route(
     cost_index: float = CI_DEFAULT,
     wind_levels: Optional[dict] = None,
     avoid_airspace: bool = True,
+    departure_iso: Optional[str] = None,
+    aircraft_class: Optional[str] = None,
+    use_ml_selection: bool = True,
 ) -> dict:
     """
     Aynı hava koşullarında iki rota hesaplar ve karşılaştırır.
@@ -106,10 +109,21 @@ async def find_optimal_route(
         lv: len(m) for lv, m in available_maps.items()
     }
 
-    # ─── Her katman için iki rota ──────────────────────────────────
+    # ─── Her katman için aday rota havuzu ─────────────────────────
+    # Klasik A* tek bir maliyetle tek yol üretir. Burada aynı grafta
+    # farklı amaç fonksiyonlarıyla bir aday havuzu üretilir; ML kalibrasyonu
+    # her adayın gerçek süre beklentisini düzeltir ve nihai rotayı seçer.
+    # Böylece ML yalnızca rapor sonrası süs değil, rota kararının parçasıdır.
+    bearing_deg = initial_bearing(
+        origin["latitude"], origin["longitude"],
+        dest["latitude"], dest["longitude"],
+    )
     level_results = []
     baseline_choice = None
     best_opt = None
+    physics_best = None
+    physics_best_candidate = None
+    physics_best_score = None
 
     for level_mb, alt_ft in candidates:
         wind_map = available_maps[level_mb]
@@ -130,20 +144,61 @@ async def find_optimal_route(
             "time_min": std_profile["time_min"],
             "co2_kg": std_profile["co2_kg"],
         }
-        min_cost_per_nm = _apply_composite_edge_costs(
-            G, perf, alt_ft, ci, opt_weights, reference, node_winds,
-            mass_kg=std_profile["takeoff_mass_kg"]
-            - 0.5 * std_profile["fuel_kg"],
+        mass_for_edges = (
+            std_profile["takeoff_mass_kg"] - 0.5 * std_profile["fuel_kg"]
         )
+        candidates_for_level = []
+        seen_paths = {tuple(std_path)}
 
-        opt_path = nx.astar_path(
-            G, origin_icao, destination_icao,
-            heuristic=lambda n1, n2: _dist(G, n1, n2) * min_cost_per_nm,
-            weight="weight",
+        def _append_candidate(label: str, path: list, profile: dict) -> None:
+            # A* katmanı artık salt statik 2B fizik baseline'ıdır;
+            # 4B ML kararları `optimization/rl_planner.py` (PPO) tarafından verilir.
+            score_usd = _weighted_score(profile, opt_weights)
+            candidates_for_level.append({
+                "label": label,
+                "path": path,
+                "profile": profile,
+                "calibration": {"available": False},
+                "calibrated_profile": None,
+                "physics_score_usd": score_usd,
+                "calibrated_score_usd": score_usd,
+                "ml_available": False,
+            })
+
+        _append_candidate("shortest", std_path, std_profile)
+
+        # Farklı ağırlık profilleri, aynı fizik motoru: yakıt ağırlıklı,
+        # dengeli ve süre ağırlıklı adaylar. Kullanıcı ağırlıkları zaten
+        # bunlardan biriyle aynıysa tekrar üretilmez.
+        for label, candidate_weights in _candidate_weight_specs(opt_weights):
+            min_cost_per_nm = _apply_composite_edge_costs(
+                G, perf, alt_ft, ci, candidate_weights, reference, node_winds,
+                mass_kg=mass_for_edges,
+            )
+            path = nx.astar_path(
+                G, origin_icao, destination_icao,
+                heuristic=lambda n1, n2: _dist(G, n1, n2) * min_cost_per_nm,
+                weight="weight",
+            )
+            if tuple(path) in seen_paths:
+                continue
+            seen_paths.add(tuple(path))
+            profile = _profile_for_path(
+                G, path, perf, alt_ft, ci,
+                origin, dest, node_winds,
+            )
+            _append_candidate(label, path, profile)
+
+        std_candidate = candidates_for_level[0]
+        opt_candidate = min(
+            candidates_for_level,
+            key=lambda c: (
+                c["calibrated_score_usd"] if c["ml_available"]
+                else c["physics_score_usd"]
+            ),
         )
-        opt_profile = _profile_for_path(
-            G, opt_path, perf, alt_ft, ci,
-            origin, dest, node_winds,
+        physics_candidate = min(
+            candidates_for_level, key=lambda c: c["physics_score_usd"]
         )
 
         entry = {
@@ -154,39 +209,96 @@ async def find_optimal_route(
             "standard": {
                 "waypoints": _waypoints(G, std_path),
                 "profile": std_profile,
-                "score_usd": _weighted_score(std_profile, opt_weights),
+                "score_usd": std_candidate["physics_score_usd"],
+                "calibrated_score_usd": std_candidate["calibrated_score_usd"],
+                "calibration_available": std_candidate["ml_available"],
+                "time_factor": std_candidate["calibration"].get("time_factor"),
             },
             "optimized": {
-                "waypoints": _waypoints(G, opt_path),
-                "profile": opt_profile,
-                "score_usd": _weighted_score(opt_profile, opt_weights),
-                "same_path_as_standard": std_path == opt_path,
+                "waypoints": _waypoints(G, opt_candidate["path"]),
+                "profile": opt_candidate["profile"],
+                "score_usd": opt_candidate["physics_score_usd"],
+                "calibrated_score_usd": opt_candidate["calibrated_score_usd"],
+                "calibration_available": opt_candidate["ml_available"],
+                "calibration": opt_candidate["calibration"],
+                "candidate_label": opt_candidate["label"],
+                "same_path_as_standard": (
+                    _waypoint_ids(_waypoints(G, opt_candidate["path"]))
+                    == _waypoint_ids(_waypoints(G, std_path))
+                ),
+                "physics_only_label": physics_candidate["label"],
+                "physics_only_score_usd": physics_candidate["physics_score_usd"],
             },
-            "metric": _level_metric(std_profile, opt_profile, opt_weights),
+            "candidates": [
+                {
+                    "label": c["label"],
+                    "distance_nm": round(c["profile"]["total_distance_nm"], 1),
+                    "fuel_kg": round(c["profile"]["fuel_kg"], 1),
+                    "time_min": round(c["profile"]["time_min"], 1),
+                    "physics_score_usd": c["physics_score_usd"],
+                    "calibrated_score_usd": c["calibrated_score_usd"],
+                    "time_factor": c["calibration"].get("time_factor"),
+                    "ml_available": c["ml_available"],
+                }
+                for c in candidates_for_level
+            ],
+            "metric": _level_metric(
+                std_profile, opt_candidate["profile"], opt_weights
+            ),
         }
         level_results.append(entry)
 
         if baseline_choice is None or entry["standard"]["score_usd"] < baseline_choice["standard"]["score_usd"]:
             baseline_choice = entry
-        if best_opt is None or entry["optimized"]["score_usd"] < best_opt["optimized"]["score_usd"]:
+        # Fizik-only seçim, ML'in seçtiği adaydan bağımsız olmalı: her
+        # katmanda fizik maliyeti en düşük adayı ayrıca izle.
+        if physics_best_score is None or physics_candidate["physics_score_usd"] < physics_best_score:
+            physics_best = entry
+            physics_best_candidate = physics_candidate
+            physics_best_score = physics_candidate["physics_score_usd"]
+        opt_key = (
+            entry["optimized"]["calibrated_score_usd"]
+            if entry["optimized"]["calibration_available"]
+            else entry["optimized"]["score_usd"]
+        )
+        best_key = None
+        if best_opt is not None:
+            best_key = (
+                best_opt["optimized"]["calibrated_score_usd"]
+                if best_opt["optimized"]["calibration_available"]
+                else best_opt["optimized"]["score_usd"]
+            )
+        if best_key is None or opt_key < best_key:
             best_opt = entry
 
     if baseline_choice is None or best_opt is None:  # pragma: no cover
         return {"error": "Uygun irtifa katmanı bulunamadı"}
 
-    # ─── Güvenlik ağı: profil değerlendirmesi standarttan kötüyse ───
-    reverted = False
-    if best_opt["optimized"]["score_usd"] > baseline_choice["standard"]["score_usd"] + 1e-6:
-        reverted = True
-        chosen_opt = baseline_choice
+    # ─── Güvenlik ağı: kalibre edilmiş maliyet standarttan kötüyse ───
+    # ML mevcutsa aynı bazda (kalibre) karşılaştır; değilse fizik maliyeti.
+    ml_compare = (
+        best_opt["optimized"]["calibration_available"]
+        and baseline_choice["standard"]["calibration_available"]
+    )
+    opt_compare = (
+        best_opt["optimized"]["calibrated_score_usd"] if ml_compare
+        else best_opt["optimized"]["score_usd"]
+    )
+    std_compare = (
+        baseline_choice["standard"]["calibrated_score_usd"] if ml_compare
+        else baseline_choice["standard"]["score_usd"]
+    )
+    reverted = opt_compare > std_compare + 1e-6
+    if reverted:
         opt_waypoints = baseline_choice["standard"]["waypoints"]
         opt_profile = baseline_choice["standard"]["profile"]
         opt_level = baseline_choice
+        chosen_label = "standard-fallback"
     else:
-        chosen_opt = best_opt
         opt_waypoints = best_opt["optimized"]["waypoints"]
         opt_profile = best_opt["optimized"]["profile"]
         opt_level = best_opt
+        chosen_label = best_opt["optimized"]["candidate_label"]
 
     std_waypoints = baseline_choice["standard"]["waypoints"]
     std_profile = baseline_choice["standard"]["profile"]
@@ -200,7 +312,68 @@ async def find_optimal_route(
         opt_level["level_mb"], opt_level["altitude_ft"],
     )
 
+    if physics_best is None or physics_best_candidate is None:  # pragma: no cover
+        return {"error": "Fizik adayı bulunamadı"}
+    physics_only_ids = _waypoint_ids(
+        _waypoints(G, physics_best_candidate["path"])
+    )
+    selected_ids = _waypoint_ids(opt_waypoints)
+    # Seçilen rota fallback ise metrikler de fallback'e ait olmalı; aksi
+    # halde panelde reddedilen adayın skoru/faktörü gösterilir.
+    if reverted:
+        selected_calibration = baseline_choice["standard"]["calibration"]
+        selected_ml = bool(baseline_choice["standard"]["calibration_available"])
+        selected_calibrated_score = baseline_choice["standard"]["calibrated_score_usd"]
+        selected_physics_score = baseline_choice["standard"]["score_usd"]
+        selection_basis = "standard_fallback"
+    else:
+        selected_calibration = best_opt["optimized"]["calibration"]
+        # Güvenlik ağı iki tarafın da kalibrasyonunu gerektirir; biri yoksa
+        # seçim ve raporlanan skor aynı fizik bazında kalmalı.
+        selected_ml = bool(ml_compare)
+        selected_physics_score = best_opt["optimized"]["score_usd"]
+        selected_calibrated_score = (
+            best_opt["optimized"]["calibrated_score_usd"]
+            if selected_ml else selected_physics_score
+        )
+        selection_basis = "ml_calibrated" if selected_ml else "physics_cost"
+
+    route_selection = {
+        "method": "ml_calibrated_candidate_selection",
+        "label": "ML kontrollü aday rota seçimi",
+        "selection_basis": selection_basis,
+        "candidate_count": sum(len(lv["candidates"]) for lv in level_results),
+        "selected_candidate": chosen_label,
+        "selected_level_mb": optimized["level_mb"],
+        "selected_level_label": f"FL{int(round(optimized['cruise_altitude_ft'] / 100)):03d}",
+        "ml_available": selected_ml,
+        "time_factor": selected_calibration.get("time_factor"),
+        "calibrated_score_usd": selected_calibrated_score,
+        "physics_score_usd": selected_physics_score,
+        "physics_only_candidate": physics_best_candidate["label"],
+        "physics_only_level_mb": physics_best["level_mb"],
+        "changed_vs_physics_only": (
+            selected_ids != physics_only_ids
+            or optimized["level_mb"] != physics_best["level_mb"]
+        ),
+        "reverted": reverted,
+        "note": (
+            "Her irtifa katmanında en kısa, yakıt ağırlıklı, dengeli ve "
+            "süre ağırlıklı adaylar üretilir; ML her adayın süre faktörünü "
+            "tahmin eder ve nihai rota kalibre edilmiş maliyetle seçilir. "
+            "ML yoksa fizik maliyeti kullanılır."
+        ),
+    }
+    standard["selection"] = {
+        "candidate": "shortest",
+        "method": "shortest_path_physics_baseline",
+    }
+    optimized["selection"] = route_selection
+
     savings = _calculate_savings(standard, optimized)
+    savings["calibrated_score_standard_usd"] = baseline_choice["standard"]["calibrated_score_usd"]
+    savings["calibrated_score_optimized_usd"] = selected_calibrated_score
+    savings["ml_selected"] = selection_basis == "ml_calibrated"
     score_standard = _weighted_score(std_profile, opt_weights)
     score_optimized = _weighted_score(opt_profile, opt_weights)
     savings["score_standard_usd"] = score_standard
@@ -231,6 +404,10 @@ async def find_optimal_route(
             "standard_time_min": lv["standard"]["profile"]["time_min"],
             "optimized_time_min": lv["optimized"]["profile"]["time_min"],
             "score_usd": lv["optimized"]["score_usd"],
+            "calibrated_score_usd": lv["optimized"]["calibrated_score_usd"],
+            "standard_calibrated_score_usd": lv["standard"]["calibrated_score_usd"],
+            "optimized_candidate": lv["optimized"]["candidate_label"],
+            "ml_available": lv["optimized"]["calibration_available"],
             "selected_standard": lv is baseline_choice,
             "selected_optimized": lv is opt_level,
         }
@@ -280,10 +457,12 @@ async def find_optimal_route(
         "has_measurable_savings": has_savings,
         "comparison_basis": {
             "description": (
-                "İki rota aynı rüzgâr verisi, aynı cost index ve aynı fizik "
-                "motoruyla hesaplandı. Standart rota en kısa mesafeyi, optimize "
-                "rota en düşük kompozit maliyeti (yakıt/süre/CO₂) minimize eder; "
-                "irtifa katmanı her iki rota için de ayrı ayrı en iyi seçilir."
+                "Standart rota aynı grafta en kısa mesafeyi izler. Optimize "
+                "rota; en kısa, yakıt ağırlıklı, dengeli ve süre ağırlıklı "
+                "adaylar arasından ML kalibrasyonlu süre/yakıt/CO₂ maliyetiyle "
+                "seçilir. İki rota da aynı rüzgâr ve OpenAP fizik motorunu "
+                "kullanır; ML yalnızca adayların gerçek süre beklentisini "
+                "düzeltir, fizik hesabını değiştirmez."
             ),
             "weights": {k: round(v, 3) for k, v in opt_weights.items()},
             "wind_samples": sum(level_wind_counts.values()),
@@ -296,6 +475,7 @@ async def find_optimal_route(
         "airspace": airspace,
         "feasibility": feasibility,
         "optimization_reverted": reverted,
+        "route_selection": route_selection,
         "graph_stats": {
             **graph_stats(G),
             "topology_ms": round(topology_ms, 1),
@@ -373,6 +553,43 @@ def _node_winds(G: nx.DiGraph, wind_map: dict) -> dict:
 
 
 # ═══════════════════════════════════════════════════════════════════
+#  Aday ağırlıkları
+# ═══════════════════════════════════════════════════════════════════
+
+def _candidate_weight_specs(weights: dict) -> list[tuple[str, dict]]:
+    """
+    A* için anlamlı ve birbirinden farklı amaç fonksiyonları üret.
+
+    Kullanıcı ağırlıkları her zaman ilk adaydır; ayrıca yakıt ve süre
+    odaklı iki uç aday eklenir. Aynı normalize ağırlık iki kez aranmaz.
+    """
+    def _normalize(raw: dict) -> dict:
+        clean = {
+            key: max(0.0, float(raw.get(key, 0.0) or 0.0))
+            for key in ("fuel", "time", "co2")
+        }
+        total = sum(clean.values())
+        if total <= 0:
+            return dict(DEFAULT_WEIGHTS)
+        return {key: value / total for key, value in clean.items()}
+
+    specs: list[tuple[str, dict]] = []
+    seen: set[tuple] = set()
+    for label, raw in (
+        ("user", weights),
+        ("fuel_first", {"fuel": 0.78, "time": 0.17, "co2": 0.05}),
+        ("time_first", {"fuel": 0.17, "time": 0.78, "co2": 0.05}),
+    ):
+        normalized = _normalize(raw)
+        key = tuple(round(normalized[k], 3) for k in ("fuel", "time", "co2"))
+        if key in seen:
+            continue
+        seen.add(key)
+        specs.append((label, normalized))
+    return specs
+
+
+# ═══════════════════════════════════════════════════════════════════
 #  Kenar maliyetleri
 # ═══════════════════════════════════════════════════════════════════
 
@@ -418,16 +635,18 @@ def _apply_composite_edge_costs(
 
         fuel = ff_per_s * (dist / ground_speed) * 3600.0
         time_min = dist / ground_speed * 60.0
+        co2 = fuel * 3.16
 
+        # Ağırlıklı USD maliyeti (_weighted_score ile birebir aynı amaç fonksiyonu)
         composite = (
-            w_fuel * (fuel / ref_fuel)
-            + w_time * (time_min / ref_time)
-            + w_co2 * ((fuel * 3.16) / ref_co2)
+            w_fuel * (fuel * FUEL_PRICE_USD_PER_KG)
+            + w_time * (time_min * TIME_COST_USD_PER_MIN)
+            + w_co2 * (co2 * CARBON_PRICE_USD_PER_KG)
         )
         data["weight"] = composite
         data["fuel_kg"] = fuel
         data["time_min"] = time_min
-        data["co2_kg"] = fuel * 3.16
+        data["co2_kg"] = co2
         data["headwind_kts"] = headwind
 
         if composite / dist < min_per_nm:
@@ -545,7 +764,11 @@ def _route_info(
     }
 
 
-def _weighted_score(profile: dict, weights: dict) -> float:
+def _weighted_score(
+    profile: dict,
+    weights: dict,
+    time_cost_usd_per_min: float = TIME_COST_USD_PER_MIN,
+) -> float:
     """
     Mutlak ağırlıklı maliyet (USD).
 
@@ -553,7 +776,7 @@ def _weighted_score(profile: dict, weights: dict) -> float:
     tutarlıdır: yakıt × fiyat, süre × dakika maliyeti, CO₂ × karbon fiyatı.
     """
     fuel_usd = profile["fuel_kg"] * FUEL_PRICE_USD_PER_KG
-    time_usd = profile["time_min"] * TIME_COST_USD_PER_MIN
+    time_usd = profile["time_min"] * float(time_cost_usd_per_min)
     co2_usd = profile["co2_kg"] * CARBON_PRICE_USD_PER_KG
     return round(
         weights["fuel"] * fuel_usd
@@ -579,7 +802,11 @@ def _level_metric(std: dict, opt: dict, weights: dict) -> dict:
     }
 
 
-def _calculate_savings(standard: dict, optimized: dict) -> dict:
+def _calculate_savings(
+    standard: dict,
+    optimized: dict,
+    time_cost_usd_per_min: float = TIME_COST_USD_PER_MIN,
+) -> dict:
     """
     Standart ve optimize rota arasındaki tasarruf.
 
@@ -608,7 +835,7 @@ def _calculate_savings(standard: dict, optimized: dict) -> dict:
         "co2_saved_kg": round(co2_saved, 1),
         "cost_saved_usd": round(
             fuel_saved * FUEL_PRICE_USD_PER_KG
-            + time_saved * TIME_COST_USD_PER_MIN,
+            + time_saved * float(time_cost_usd_per_min),
             2,
         ),
         "distance_delta_nm": round(distance_delta, 1),

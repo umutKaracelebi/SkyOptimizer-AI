@@ -11,7 +11,5 @@ joblib==1.4.2
 python-dotenv==1.1.0
 cachetools==5.5.2
 
-# Derin öğrenme (ml_predictor.py ve ml/train_model.py için gerekli).
-# Bu satır CPU tekerleğini kurar. CUDA ile eğitim için README'deki
-# cu128 komutunu kullanın (model.pt cu128/torch 2.11 ile üretildi).
-torch>=2.6,<3.0
+# Derin öğrenme bağımlılıkları ayrıdır (CPU/GPU kurulumu için requirements-ml.txt).
+# Sunucu torch olmadan da fizik motoruyla çalışır; ML uç noktaları opsiyoneldir.

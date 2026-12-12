@@ -1,0 +1,25 @@
+{
+  "generated_at": "2026-11-24T16:44:21+00:00",
+  "dataset": {
+    "rows": 200000,
+    "train": 170000,
+    "test": 30000
+  },
+  "model": {
+    "name": "FlightCostPredictor",
+    "params": 178563,
+    "device": "cuda",
+    "best_loss": 3.5301383252469045e-06
+  },
+  "test": {
+    "fuel_mae": 53.276,
+    "fuel_mape_pct": 1.207,
+    "fuel_r2": 0.9993,
+    "time_mae": 1.222,
+    "time_mape_pct": 1.212,
+    "time_r2": 0.9994,
+    "co2_mae": 167.283,
+    "co2_mape_pct": 1.174,
+    "co2_r2": 0.9993
+  }
+}

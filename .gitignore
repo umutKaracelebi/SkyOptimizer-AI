@@ -27,6 +27,7 @@ Thumbs.db
 # anahtarını oluşturur. README'deki şablonlar kullanılır.
 credentials.json
 openweatherapi.txt
+openmeteoapi.txt
 .env
 .env.local
 
@@ -38,6 +39,10 @@ htmlcov/
 
 # ─── Runtime cache ──────────────────────────────────────────────────
 backend/data/cache/
+backend/ml/.cache/
+backend/*.log
+backend/ml/*.log
+backend/_probe*.py
 
 # ─── SQLite birikim verisi ──────────────────────────────────────────
 backend/data/savings.db
